@@ -348,6 +348,28 @@ impl Release<'_> {
         {
             return Err(format!("Версия {current} уже занята"));
         }
+        let added = self.bytes(&[
+            "git",
+            "diff",
+            "--find-renames",
+            "--diff-filter=A",
+            "--name-only",
+            "-z",
+            &base,
+            "HEAD",
+            "--",
+            ":(glob)skills/*/SKILL.md",
+        ])?;
+        for path in std::str::from_utf8(&added)
+            .map_err(|e| e.to_string())?
+            .split_terminator('\0')
+        {
+            let text = self.cmd(&["git", "show", &format!("HEAD:{path}")])?;
+            let (header, _) = package::parse_skill(Path::new(path), &text)?;
+            if header["metadata"]["version"] != "1.0.0" {
+                return Err(format!("{path}: начальная версия навыка должна быть 1.0.0"));
+            }
+        }
         Ok(current)
     }
     fn prepare(&self, number: Option<&str>) -> Result<String> {

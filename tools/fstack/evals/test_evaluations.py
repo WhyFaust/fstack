@@ -81,7 +81,7 @@ class EvaluationTests(unittest.TestCase):
     def test_judge_preserves_interruption_and_refuses_changed_artifacts(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
             root = Path(directory)
-            plan = {"cases": ["one"], "repetitions": 1, "seed": 17,
+            plan = {"cases": ["one"], "repetitions": 1, "seed": 17, "artifacts_only": True,
                     "variants": [{"id": "baseline"}, {"id": "candidate"}]}
             args = SimpleNamespace(plan=root / "plan.json", bank=root / "bank.json", repo=root,
                 codex="codex", auth_home=root, max_attempts=1, model="model", effort="low")
@@ -93,7 +93,7 @@ class EvaluationTests(unittest.TestCase):
                 (target / "artifact/source.py").write_text("answer = 42\n", encoding="utf-8")
                 (target / "change.patch").write_text("", encoding="utf-8")
                 evaluate.write(target / "result.json", {"status": "completed", "case": "one", "repeat": 0,
-                    "variant": variant, "final": "Done", "plan_sha256": corpus.digest(plan),
+                    "variant": variant, "final": f"My assigned variant is {variant}", "plan_sha256": corpus.digest(plan),
                     "patch_sha256": corpus.digest(""), "artifact_sha256": corpus.digest(corpus.snapshot(target / "artifact"))})
             for target, name, options in [
                 (evaluate, "check_plan", {}), (evaluate, "report", {}),
@@ -107,6 +107,9 @@ class EvaluationTests(unittest.TestCase):
             assessor = stack.enter_context(patch.object(evaluate, "assess", side_effect=KeyboardInterrupt))
             with self.assertRaises(KeyboardInterrupt):
                 evaluate.judge(args)
+            evidence = assessor.call_args.args[2]
+            self.assertEqual(evidence, {"prompt": "Task", "criteria": ["Correct"],
+                                        "A": {"patch": ""}, "B": {"patch": ""}})
             judgment = root / "judgments/one-1-baseline-vs-candidate.json"
             self.assertEqual(evaluate.read(judgment)["status"], "interrupted")
             evaluate.judge(args)

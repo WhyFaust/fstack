@@ -31,9 +31,10 @@ fn main_result() -> Result<()> {
         ("review", _) => return review::run(&arguments[1..]),
         ("check-installation", _) => return installation::run(&arguments[1..], &root),
         ("check-package", 2) => println!("{}", package::check(Path::new(&arguments[1]))?),
+        ("check-new-skill", 2) => package::check_new_skill(&root, arguments[1].to_str().ok_or("Некорректное имя навыка")?)?,
         ("resources", 3) => package::resources(Path::new(&arguments[2]), Path::new(&arguments[1]))?,
         ("metadata", 2) => println!("{}", package::metadata(Path::new(&arguments[1]))?),
-        _ => return Err("Использование: fstack [--package ROOT] doctor [--codex PATH] [--json] | hook EVENT | gitlab-ci-action | release | review [JSON] | check-installation | check-package ROOT | resources ROOT FOLDER | metadata PATH".into()),
+        _ => return Err("Использование: fstack [--package ROOT] doctor [--codex PATH] [--json] | hook EVENT | gitlab-ci-action | release | review [JSON] | check-installation | check-package ROOT | check-new-skill NAME | resources ROOT FOLDER | metadata PATH".into()),
     }
     Ok(())
 }

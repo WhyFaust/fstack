@@ -855,6 +855,21 @@ fn explicit_version_checks_package_and_skill_changes_against_the_pr_base() {
     }
     release.prepare(Some("0.2.1")).unwrap();
     commit(&root, "chore: prepare package");
+    assert!(release.check_next(&base).unwrap_err().contains("1.0.0"));
+    let path = "skills/gamma/SKILL.md";
+    let initial = fs::read_to_string(root.join(path)).unwrap();
+    for (number, valid) in [("0.1.0", false), ("1.0.0", true)] {
+        save(
+            &root,
+            path,
+            initial.replace(
+                "name: gamma",
+                &format!("name: gamma\nmetadata:\n  version: \"{number}\""),
+            ),
+        );
+        commit(&root, "fix: set initial skill version");
+        assert_eq!(release.check_next(&base).is_ok(), valid);
+    }
     assert_eq!(release.check_next(&base).unwrap(), "0.2.1");
     git(&root, &["tag", "v0.2.1"]);
     assert_eq!(release.check_next(&base).unwrap(), "0.2.1");

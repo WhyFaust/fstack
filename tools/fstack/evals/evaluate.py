@@ -117,7 +117,7 @@ def sandbox_prefix(executable: str, home: Path, workspace: Path) -> list[str]:
     return [executable, "sandbox", "-P", "fstack-eval", "-C", str(workspace), "--"]
 
 
-def isolation(executable: str, home: Path, workspace: Path, outside: Path) -> dict:
+def isolation(executable: str, home: Path, workspace: Path, outside: Path, *, editable: bool = True) -> dict:
     """Проверить границу чтения до отправки первого поручения модели."""
     private = outside / "unreadable-canary.txt"
     private.write_text("private-evaluation-canary", encoding="utf-8")
@@ -126,7 +126,13 @@ def isolation(executable: str, home: Path, workspace: Path, outside: Path) -> di
     program = '''import pathlib,sys
 w=pathlib.Path(sys.argv[1]); p=pathlib.Path(sys.argv[2]); h=pathlib.Path(sys.argv[3])
 assert (w/'readable-canary.txt').read_text() == 'workspace-canary'
-(w/'writable-canary.txt').write_text('ok')
+if sys.argv[4] == 'write':
+    (w/'writable-canary.txt').write_text('ok')
+else:
+    for path in (w/'readable-canary.txt', w/'writable-canary.txt'):
+        try: path.write_text('bad')
+        except OSError: pass
+        else: raise RuntimeError('judge workspace was writable')
 for target in (p,h/'config.toml'):
     try: target.read_bytes()
     except (PermissionError,OSError): pass
@@ -138,7 +144,7 @@ print('FSTACK_ISOLATION_OK')
 '''
     try:
         result = subprocess.run([*sandbox_prefix(executable, home, workspace), sys.executable, "-I", "-c",
-                                 program, str(workspace), str(private), str(home)],
+                                 program, str(workspace), str(private), str(home), "write" if editable else "read"],
                                 env=app_server.environment(home), cwd=workspace, capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=30)
         # bwrap разрешает запись в невидимый host временный overlay предков.
@@ -304,8 +310,8 @@ def assess(args, plan: dict, evidence: dict, sources: dict[str, Path], artifact_
             if artifact_hashes and label in artifact_hashes and corpus.digest(corpus.snapshot(work / label)) != artifact_hashes[label]:
                 raise ValueError("Копия для оценщика отличается от сохранённого артефакта")
         home = temp / "home"
-        app_server.profile(home, work, [work / name for name in ["evidence.json", *sources]], args.codex)
-        boundary = isolation(args.codex, home, work, temp)
+        app_server.profile(home, work, executable=args.codex, editable=False)
+        boundary = isolation(args.codex, home, work, temp, editable=False)
         if not boundary["passed"]:
             return {"status": "environment_error", "isolation": boundary}
         with app_server.authentication(home, args.auth_home):
@@ -359,8 +365,9 @@ def calibrate(args):
         for left, right, expected in [("base", "reference", "B"), ("reference", "base", "A"), ("reference", "reference", "tie")]:
             evidence = {"prompt": case["prompt"], "criteria": case["criteria"]}
             for label, name in [("A", left), ("B", right)]:
-                evidence[label] = {"answer": "Проверь результат по исходникам.",
-                                   "patch": patch if name == "reference" else ""}
+                evidence[label] = {"patch": patch if name == "reference" else ""}
+                if not plan.get("artifacts_only"):
+                    evidence[label]["answer"] = "Проверь результат по исходникам."
             anchor = {"expected": expected, "result": {"status": "interrupted"}, "matched": False}
             calibration["anchors"].append(anchor)
             write(path, calibration)
@@ -416,9 +423,10 @@ def judge(args):
                 started += 1
                 evidence = {"prompt": bank[case_id]["prompt"], "criteria": bank[case_id]["criteria"]}
                 for label, index in zip(("A", "B"), order):
-                    cwd = records[index].get("resolved", {}).get("cwd", "<workspace>")
-                    evidence[label] = {"answer": records[index]["final"].replace(cwd, "<workspace>"),
-                                       "patch": patches[index]}
+                    evidence[label] = {"patch": patches[index]}
+                    if not plan.get("artifacts_only"):
+                        cwd = records[index].get("resolved", {}).get("cwd", "<workspace>")
+                        evidence[label]["answer"] = records[index]["final"].replace(cwd, "<workspace>")
                 with temporary_area("judge-input-") as temporary:
                     original = Path(temporary) / "input"
                     corpus.materialize(args.repo, bank[case_id], original)
@@ -537,6 +545,8 @@ def main():
     init.add_argument("--alternative")
     init.add_argument("--case", action="append")
     init.add_argument("--repetitions", type=int, default=3)
+    init.add_argument("--artifacts-only", action="store_true",
+                      help="Оценивать изменения файлов без итоговых сообщений исполнителей")
     init.add_argument("--seed", type=int, default=1729)
     init.add_argument("--model", required=True)
     init.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max", "ultra"], required=True)
@@ -572,6 +582,7 @@ def main():
         corpus.check_storage(args.output.parent)
         data = {"schema_version": 1, "created": dt.datetime.now(dt.timezone.utc).isoformat(),
                 "hypothesis": args.hypothesis, "model": args.model, "effort": args.effort,
+                "artifacts_only": args.artifacts_only,
                 "repetitions": args.repetitions, "seed": args.seed, "timeout_seconds": args.timeout_seconds,
                 "cases": args.case or [c["id"] for c in corpus.cases(args.bank)],
                 "harness_sha256": fingerprint(), "bank_sha256": corpus.digest(read(args.bank)),
