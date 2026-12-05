@@ -381,7 +381,7 @@ fn shipped_skill_editions_have_versions_and_navigation() {
     let package = root();
     for name in skill_names(&package).unwrap() {
         let folder = package.join("skills").join(name);
-        check_editions(&folder, false).unwrap();
+        check_editions(&package, &folder, false).unwrap();
     }
 }
 
@@ -407,13 +407,23 @@ fn new_skill_can_be_checked_before_catalog_registration() {
             "нет ссылки",
         ),
         ("md#проверка", "md#ошибка", "нет раздела"),
+        ("[Каталог]", "![Каталог]", "нет ссылки"),
     ] {
         fs::write(folder.join("SKILL.md"), body.replace(before, after)).unwrap();
         assert!(check_new_skill(root, "bisect")
             .unwrap_err()
             .contains(expected_error));
     }
-    fs::write(folder.join("SKILL.md"), body).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        body.replace("../../docs/", "/docs/") + "[English](./SKILL_en.md)",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("SKILL_en.md"),
+        body.replace("../../docs/", "./../../docs/") + "[Русский](./SKILL.md)",
+    )
+    .unwrap();
     check_new_skill(root, "bisect").unwrap();
     assert!(check_new_skill(root, "../docs").is_err());
 }

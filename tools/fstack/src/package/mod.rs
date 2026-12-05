@@ -575,7 +575,7 @@ fn catalog_rows(listing: &str) -> Result<Vec<(String, String)>> {
                     .unwrap_or("");
                 (
                     name.to_owned(),
-                    markdown::targets(instructions)
+                    markdown::targets(instructions, false)
                         .into_iter()
                         .next()
                         .unwrap_or_default(),
@@ -680,11 +680,14 @@ fn check_skill(root: &Path, name: &str, links: &markdown::Links) -> Result<()> {
     Ok(())
 }
 
-fn check_editions(folder: &Path, new_skill: bool) -> Result<()> {
-    let canonical = folder.join("SKILL.md");
-    let canonical_links = markdown::targets(&read(&canonical)?);
+fn check_editions(root: &Path, folder: &Path, new_skill: bool) -> Result<()> {
+    let canonical = contained(root, folder, "SKILL.md", false)?;
+    let catalog = contained(root, root, "docs/skills.md", false)?;
+    let documents = markdown::Links::new(root)?;
+    let canonical_links =
+        documents.navigation(&canonical, &documents.read_document(&canonical)?)?;
     for path in entries(folder)?.into_iter().filter(|p| skill_markdown(p)) {
-        let text = read(&path)?;
+        let text = documents.read_document(&path)?;
         let (header, body) = parse_skill(&path, &text)?;
         let number = string(&header["metadata"], "version")
             .map_err(|_| format!("{}: нужна metadata.version", path.display()))?;
@@ -698,25 +701,25 @@ fn check_editions(folder: &Path, new_skill: bool) -> Result<()> {
                 ),
             )?;
         }
-        let links = markdown::targets(body);
+        let links = documents.navigation(&path, body)?;
         require(
-            links.iter().any(|url| {
-                url.strip_prefix("../../docs/skills.md#")
-                    .is_some_and(|s| !s.is_empty())
-            }),
+            links
+                .iter()
+                .any(|(file, anchor)| file == &catalog && !anchor.is_empty()),
             format!("{}: нет ссылки на раздел каталога", path.display()),
         )?;
-        if path != canonical {
+        let edition = path.canonicalize().map_err(|e| e.to_string())?;
+        if edition != canonical {
             let filename = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .ok_or("Некорректное имя перевода")?;
             require(
-                canonical_links.iter().any(|link| link == filename),
+                canonical_links.iter().any(|(file, _)| file == &edition),
                 format!("{}: нет ссылки на {filename}", canonical.display()),
             )?;
             require(
-                links.iter().any(|link| link == "SKILL.md"),
+                links.iter().any(|(file, _)| file == &canonical),
                 format!("{}: нет ссылки на оригинал", path.display()),
             )?;
         }
@@ -730,7 +733,7 @@ pub(crate) fn check_new_skill(root: &Path, name: &str) -> Result<()> {
     let links = markdown::Links::new(root)?;
     check_skill(root, name, &links)?;
     resources(&folder, root)?;
-    check_editions(&folder, true)
+    check_editions(root, &folder, true)
 }
 
 pub(crate) fn check(root: &Path) -> Result<String> {

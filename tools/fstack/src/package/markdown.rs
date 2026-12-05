@@ -17,7 +17,7 @@ fn parser(text: &str) -> Parser<'_> {
     )
 }
 
-pub(super) fn targets(text: &str) -> Vec<String> {
+pub(super) fn targets(text: &str, include_images: bool) -> Vec<String> {
     let mut found = Vec::new();
     for (event, span) in parser(text).into_offset_iter() {
         match event {
@@ -25,13 +25,16 @@ pub(super) fn targets(text: &str) -> Vec<String> {
                 link_type: LinkType::Email,
                 ..
             }) => (),
-            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+            Event::Start(Tag::Link { dest_url, .. }) => found.push(dest_url.into_string()),
+            Event::Start(Tag::Image { dest_url, .. }) if include_images => {
                 found.push(dest_url.into_string());
             }
             Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
                 html_attributes(&text[span], |tag, name, value| {
                     if (tag.eq_ignore_ascii_case("a") && name.eq_ignore_ascii_case("href"))
-                        || (tag.eq_ignore_ascii_case("img") && name.eq_ignore_ascii_case("src"))
+                        || (include_images
+                            && tag.eq_ignore_ascii_case("img")
+                            && name.eq_ignore_ascii_case("src"))
                     {
                         found.push(value.to_owned());
                     }
@@ -150,19 +153,29 @@ impl Links {
     }
 
     pub(super) fn check(&mut self, source: &Path, text: &str) -> Result<()> {
-        for target in targets(text) {
+        for target in targets(text, true) {
             self.check_target(source, &target)
                 .map_err(|reason| format!("{}: ссылка «{target}»: {reason}", source.display()))?;
         }
         Ok(())
     }
 
-    fn check_target(&mut self, source: &Path, target: &str) -> Result<()> {
+    pub(super) fn navigation(&self, source: &Path, text: &str) -> Result<Vec<(PathBuf, String)>> {
+        let mut destinations = Vec::new();
+        for target in targets(text, false) {
+            if let Some(destination) = self.local_target(source, &target)? {
+                destinations.push(destination);
+            }
+        }
+        Ok(destinations)
+    }
+
+    fn local_target(&self, source: &Path, target: &str) -> Result<Option<(PathBuf, String)>> {
         if target.starts_with("//")
             || (rx!(r"^[a-zA-Z][a-zA-Z0-9+.-]*:").is_match(target)
                 && !rx!(r"^[a-zA-Z]:[/\\]").is_match(target))
         {
-            return Ok(());
+            return Ok(None);
         }
         let (location, fragment) = target.split_once('#').unwrap_or((target, ""));
         let location = location.split('?').next().unwrap_or_default();
@@ -179,12 +192,18 @@ impl Links {
         } else {
             contained(&self.root, parent, super::unquote(location), true)?
         };
-        if !fragment.is_empty() && is_markdown(&file) && file.is_file() {
+        Ok(Some((file, super::unquote(fragment))))
+    }
+
+    fn check_target(&mut self, source: &Path, target: &str) -> Result<()> {
+        let Some((file, anchor)) = self.local_target(source, target)? else {
+            return Ok(());
+        };
+        if !anchor.is_empty() && is_markdown(&file) && file.is_file() {
             if !self.sections.contains_key(&file) {
                 let document = self.read_document(&file)?;
                 self.sections.insert(file.clone(), sections(&document));
             }
-            let anchor = super::unquote(fragment);
             require(
                 self.sections[&file].contains(&anchor),
                 format!("в {} нет раздела «{anchor}»", file.display()),
