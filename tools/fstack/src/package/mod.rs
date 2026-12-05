@@ -187,7 +187,7 @@ fn skill_markdown(path: &Path) -> bool {
         })
 }
 
-fn parse_skill<'a>(path: &Path, text: &'a str) -> Result<(Value, &'a str)> {
+pub(crate) fn parse_skill<'a>(path: &Path, text: &'a str) -> Result<(Value, &'a str)> {
     let header = rx!(r"(?m)\A---\r?\n((?s:.*?))^---\r?$")
         .captures(text)
         .ok_or("Отсутствует frontmatter")?;
@@ -638,6 +638,101 @@ pub(crate) fn manifest_assets(manifest: &Value) -> Result<Vec<&str>> {
     Ok(assets)
 }
 
+fn check_skill(root: &Path, name: &str, links: &markdown::Links) -> Result<()> {
+    let folder = root.join("skills").join(name);
+    let mut versions = Vec::new();
+    for path in entries(&folder)? {
+        if skill_markdown(&path) {
+            let text = links.read_document(&path)?;
+            let (data, body) = parse_skill(&path, &text)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            versions.push(
+                data["metadata"]["version"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+            );
+            require(
+                !body.trim().is_empty(),
+                format!("{}: отсутствует текст инструкции", path.display()),
+            )?;
+            require(
+                data["disable-model-invocation"] == true,
+                format!(
+                    "{}: disable-model-invocation должен быть true",
+                    path.display()
+                ),
+            )?;
+        }
+    }
+    require(
+        folder.join("SKILL.md").is_file(),
+        format!("{name}: отсутствует SKILL.md"),
+    )?;
+    if versions.len() > 1 {
+        require(
+            !versions[0].trim().is_empty() && versions.iter().all(|v| v == &versions[0]),
+            format!("{name}: metadata.version должна совпадать во всех переводах"),
+        )?;
+    }
+    resource_directories(&folder, root)?;
+    skill_ui(root, &folder, name)?;
+    Ok(())
+}
+
+fn check_editions(folder: &Path, new_skill: bool) -> Result<()> {
+    let canonical = folder.join("SKILL.md");
+    let canonical_links = markdown::targets(&read(&canonical)?);
+    for path in entries(folder)?.into_iter().filter(|p| skill_markdown(p)) {
+        let text = read(&path)?;
+        let (header, body) = parse_skill(&path, &text)?;
+        let number = string(&header["metadata"], "version")
+            .map_err(|_| format!("{}: нужна metadata.version", path.display()))?;
+        version::parse(number).map_err(|e| format!("{}: {e}", path.display()))?;
+        if new_skill {
+            require(
+                number == "1.0.0",
+                format!(
+                    "{}: начальная версия навыка должна быть 1.0.0",
+                    path.display()
+                ),
+            )?;
+        }
+        let links = markdown::targets(body);
+        require(
+            links.iter().any(|url| {
+                url.strip_prefix("../../docs/skills.md#")
+                    .is_some_and(|s| !s.is_empty())
+            }),
+            format!("{}: нет ссылки на раздел каталога", path.display()),
+        )?;
+        if path != canonical {
+            let filename = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("Некорректное имя перевода")?;
+            require(
+                canonical_links.iter().any(|link| link == filename),
+                format!("{}: нет ссылки на {filename}", canonical.display()),
+            )?;
+            require(
+                links.iter().any(|link| link == "SKILL.md"),
+                format!("{}: нет ссылки на оригинал", path.display()),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_new_skill(root: &Path, name: &str) -> Result<()> {
+    require(valid_skill_name(name), "Некорректное имя навыка")?;
+    let folder = contained(root, &root.join("skills"), name, true)?;
+    let links = markdown::Links::new(root)?;
+    check_skill(root, name, &links)?;
+    resources(&folder, root)?;
+    check_editions(&folder, true)
+}
+
 pub(crate) fn check(root: &Path) -> Result<String> {
     native_notices(root)?;
     let manifest = json_file(&root.join(".codex-plugin/plugin.json"))?;
@@ -670,44 +765,7 @@ pub(crate) fn check(root: &Path) -> Result<String> {
     let listing = links.read_document(&root.join("docs/skills.md"))?;
     check_catalog(&listing, &skills)?;
     for name in &skills {
-        let folder = root.join("skills").join(name);
-        let mut versions = Vec::new();
-        for path in entries(&folder)? {
-            if skill_markdown(&path) {
-                let text = links.read_document(&path)?;
-                let (data, body) = parse_skill(&path, &text)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                versions.push(
-                    data["metadata"]["version"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_owned(),
-                );
-                require(
-                    !body.trim().is_empty(),
-                    format!("{}: отсутствует текст инструкции", path.display()),
-                )?;
-                require(
-                    data["disable-model-invocation"] == true,
-                    format!(
-                        "{}: disable-model-invocation должен быть true",
-                        path.display()
-                    ),
-                )?;
-            }
-        }
-        require(
-            folder.join("SKILL.md").is_file(),
-            format!("{name}: отсутствует SKILL.md"),
-        )?;
-        if versions.len() > 1 {
-            require(
-                !versions[0].trim().is_empty() && versions.iter().all(|v| v == &versions[0]),
-                format!("{name}: metadata.version должна совпадать во всех переводах"),
-            )?;
-        }
-        resource_directories(&folder, root)?;
-        skill_ui(root, &folder, name)?;
+        check_skill(root, name, &links)?;
     }
     for asset in manifest_assets(&manifest)? {
         let path = contained(root, root, asset, false)?;

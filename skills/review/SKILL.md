@@ -3,7 +3,7 @@ name: review
 description: "Проверяет конкретное изменение и показывает, где и при каких условиях оно даст сбой."
 disable-model-invocation: true
 metadata:
-  version: "2.5.1"
+  version: "2.5.2"
 ---
 
 # Проверить конкретное изменение

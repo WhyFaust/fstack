@@ -375,6 +375,49 @@ fn root() -> PathBuf {
         .unwrap()
         .to_path_buf()
 }
+
+#[test]
+fn shipped_skill_editions_have_versions_and_navigation() {
+    let package = root();
+    for name in skill_names(&package).unwrap() {
+        let folder = package.join("skills").join(name);
+        check_editions(&folder, false).unwrap();
+    }
+}
+
+#[test]
+fn new_skill_can_be_checked_before_catalog_registration() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let folder = root.join("skills/bisect");
+    fs::create_dir_all(folder.join("agents")).unwrap();
+    fs::create_dir(root.join("docs")).unwrap();
+    fs::write(root.join("docs/skills.md"), "# Навыки\n## Проверка\n").unwrap();
+    fs::write(
+        folder.join("agents/openai.yaml"),
+        "policy:\n  allow_implicit_invocation: false\n",
+    )
+    .unwrap();
+    let body = "---\nname: bisect\ndescription: Найти регрессию.\ndisable-model-invocation: true\nmetadata:\n  version: 1.0.0\n---\n[Каталог](../../docs/skills.md#проверка)\n";
+    for (before, after, expected_error) in [
+        ("version: 1.0.0", "version: 0.1.0", "начальная версия"),
+        (
+            "[Каталог](../../docs/skills.md#проверка)",
+            "Найди регрессию.",
+            "нет ссылки",
+        ),
+        ("md#проверка", "md#ошибка", "нет раздела"),
+    ] {
+        fs::write(folder.join("SKILL.md"), body.replace(before, after)).unwrap();
+        assert!(check_new_skill(root, "bisect")
+            .unwrap_err()
+            .contains(expected_error));
+    }
+    fs::write(folder.join("SKILL.md"), body).unwrap();
+    check_new_skill(root, "bisect").unwrap();
+    assert!(check_new_skill(root, "../docs").is_err());
+}
+
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for path in entries(from).unwrap() {
