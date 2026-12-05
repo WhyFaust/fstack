@@ -466,6 +466,11 @@ fn complete_package_accepts_minimal_skills_with_explicit_invocation() {
     fs::write(&ui, policy).unwrap();
     check(&package).unwrap();
 
+    for (number, expected) in [("broken", "верси"), ("1.0.0", "нет ссылки")] {
+        fs::write(&skill, format!("{header}metadata:\n  version: \"{number}\"\ndisable-model-invocation: true\n{body}")).unwrap();
+        assert!(check(&package).unwrap_err().contains(expected));
+    }
+
     for empty in ["", "\r\n \t\r\n"] {
         fs::write(
             &skill,

@@ -638,7 +638,7 @@ pub(crate) fn manifest_assets(manifest: &Value) -> Result<Vec<&str>> {
     Ok(assets)
 }
 
-fn check_skill(root: &Path, name: &str, links: &markdown::Links) -> Result<()> {
+fn check_skill(root: &Path, name: &str, links: &markdown::Links, new_skill: bool) -> Result<()> {
     let folder = root.join("skills").join(name);
     let mut versions = Vec::new();
     for path in entries(&folder)? {
@@ -646,12 +646,7 @@ fn check_skill(root: &Path, name: &str, links: &markdown::Links) -> Result<()> {
             let text = links.read_document(&path)?;
             let (data, body) = parse_skill(&path, &text)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            versions.push(
-                data["metadata"]["version"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_owned(),
-            );
+            versions.push(data["metadata"]["version"].as_str().map(str::to_owned));
             require(
                 !body.trim().is_empty(),
                 format!("{}: отсутствует текст инструкции", path.display()),
@@ -671,12 +666,16 @@ fn check_skill(root: &Path, name: &str, links: &markdown::Links) -> Result<()> {
     )?;
     if versions.len() > 1 {
         require(
-            !versions[0].trim().is_empty() && versions.iter().all(|v| v == &versions[0]),
+            versions[0].as_ref().is_some_and(|v| !v.trim().is_empty())
+                && versions.iter().all(|v| v == &versions[0]),
             format!("{name}: metadata.version должна совпадать во всех переводах"),
         )?;
     }
     resource_directories(&folder, root)?;
     skill_ui(root, &folder, name)?;
+    if new_skill || versions.iter().any(Option::is_some) {
+        check_editions(root, &folder, new_skill)?;
+    }
     Ok(())
 }
 
@@ -731,9 +730,8 @@ pub(crate) fn check_new_skill(root: &Path, name: &str) -> Result<()> {
     require(valid_skill_name(name), "Некорректное имя навыка")?;
     let folder = contained(root, &root.join("skills"), name, true)?;
     let links = markdown::Links::new(root)?;
-    check_skill(root, name, &links)?;
     resources(&folder, root)?;
-    check_editions(root, &folder, true)
+    check_skill(root, name, &links, true)
 }
 
 pub(crate) fn check(root: &Path) -> Result<String> {
@@ -768,7 +766,7 @@ pub(crate) fn check(root: &Path) -> Result<String> {
     let listing = links.read_document(&root.join("docs/skills.md"))?;
     check_catalog(&listing, &skills)?;
     for name in &skills {
-        check_skill(root, name, &links)?;
+        check_skill(root, name, &links, false)?;
     }
     for asset in manifest_assets(&manifest)? {
         let path = contained(root, root, asset, false)?;
