@@ -232,7 +232,16 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
                 },
             }
         };
-        activation_state.map_or_else(|| INACTIVE.into(), |state| activation(package, plan, state))
+        match activation_state {
+            Some(state) => activation(package, plan, state),
+            None if command.is_none()
+                && previous.is_none()
+                && recorded.as_ref().is_some_and(|turn| turn.delegated) =>
+            {
+                WORKER.into()
+            }
+            None => INACTIVE.into(),
+        }
     };
     let mut output = extra(event, context);
     if event == "UserPromptSubmit" && previous.is_none() && command.is_none() {

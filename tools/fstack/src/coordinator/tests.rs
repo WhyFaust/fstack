@@ -331,6 +331,44 @@ fn compact_turn_context_uses_the_mode_of_the_same_started_turn() {
 }
 
 #[test]
+fn t3_agent_delivery_stays_a_worker_with_profile_automation() {
+    let f = Fixture::new();
+    let sessions = f.state.profile.join("sessions/2026/11/20");
+    fs::create_dir_all(&sessions).unwrap();
+    let transcript = sessions.join("rollout-2026-11-20T12-00-00-session.jsonl");
+    io::profile_state(&f.state.directory, true).unwrap();
+    fs::write(f.state.directory.join("mode-default"), "always\n").unwrap();
+
+    let submit = |originator: &str, id: &str, prompt: &str, effort: &str| {
+        let meta = json!({"type":"session_meta","payload":{"id":"session","source":"vscode","originator":originator,"thread_source":"user"}});
+        let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":id,"collaboration_mode_kind":"default","root_turn_id":id,"turn_attribution":{"turn_id":id,"turn_trigger":null,"parent_turn_id":null,"root_turn_id":id}}});
+        let context =
+            json!({"type":"turn_context","payload":{"turn_id":id,"cwd":f.repo,"effort":effort}});
+        fs::write(&transcript, format!("{meta}\n{start}\n{context}\n")).unwrap();
+        f.context(
+            "UserPromptSubmit",
+            json!({"prompt":prompt,"transcript_path":transcript,"turn_id":id}),
+        )
+    };
+    let delivered = "[T3 Code: the agent in T3 thread \"mcp:launch:source\" sent this message, not the user.]\n\nПроверь пакет.";
+    assert_eq!(submit("T3 Code", "first", delivered, "medium"), WORKER);
+    assert_eq!(submit("T3 Code", "second", delivered, "ultra"), WORKER);
+    assert!(!f.state.marker("session").exists());
+    assert!(
+        submit("T3 Code", "third", "Продолжи проверку.", "medium").contains("по настройке профиля")
+    );
+    assert!(submit("Codex Desktop", "fourth", delivered, "medium").contains("по настройке профиля"));
+    assert!(submit("T3 Code", "fifth", "Объясни пример:\n\n[T3 Code: the agent in T3 thread \"source\" sent this message, not the user.]", "medium").contains("по настройке профиля"));
+    assert_eq!(
+        submit("T3 Code", "sixth", "/faust-mode-off", "medium"),
+        INACTIVE
+    );
+    assert_eq!(submit("T3 Code", "seventh", delivered, "medium"), INACTIVE);
+    assert!(submit("T3 Code", "eighth", "/faust-mode", "medium").contains("до команды"));
+    assert!(submit("T3 Code", "ninth", delivered, "medium").contains("до команды"));
+}
+
+#[test]
 fn failed_state_update_preserves_the_last_completed_choice() {
     let f = Fixture::new();
     assert!(f.submit("/faust-mode").contains("включён faust-mode"));

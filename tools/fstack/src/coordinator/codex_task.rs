@@ -256,7 +256,21 @@ pub(super) fn current(
         .ok_or("журнал чата отсутствует, недоступен или имеет неизвестный заголовок")?;
     let mut turn = latest_turn(&local, Some(cwd), turn)
         .ok_or("в журнале не подтверждены параметры текущего хода")?;
-    turn.delegated &=
-        local.header["originator"] == "Codex Desktop" && local.header["source"] == "vscode";
+    let t3_delivery = local.header["originator"] == "T3 Code"
+        && local.header["source"] == "vscode"
+        && payload["prompt"]
+            .as_str()
+            .and_then(|prompt| prompt.lines().next())
+            .is_some_and(|line| {
+                matches(
+                    r#"\A\[T3 Code: the agent in T3 thread "[^"\r\n]+" sent this message, not the user\.\]\z"#,
+                    line,
+                )
+            });
+    turn.root &= !t3_delivery;
+    turn.delegated = t3_delivery
+        || (turn.delegated
+            && local.header["originator"] == "Codex Desktop"
+            && local.header["source"] == "vscode");
     Ok(Some(turn))
 }
