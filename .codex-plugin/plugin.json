@@ -1,6 +1,6 @@
 {
   "name": "fstack",
-  "version": "0.2.14",
+  "version": "0.3.0",
   "description": "Faust stack — личный набор инженерных навыков Codex: от исследования до проверенного результата.",
   "author": {
     "name": "WhyFaust"
@@ -11,7 +11,7 @@
   "interface": {
     "displayName": "fstack · Faust stack",
     "shortDescription": "Личные инженерные навыки для Codex",
-    "longDescription": "При выбранной глубине ultra одобренный хук включает координатор fstack на текущий запрос. Команда /faust-mode включает его для чата, а /faust-mode-off выключает. Координатор подбирает глубину для каждого поручения.",
+    "longDescription": "Одобренный хук включает координатор на подтверждённом ходе с глубиной ultra. Настройка профиля always включает его на любой глубине. Команда /faust-mode включает режим для чата, а /faust-mode-off выключает.",
     "defaultPrompt": [
       "/faust-mode Выполни задачу с проверкой результата.",
       "$fstack:route Подбери метод для моей задачи."

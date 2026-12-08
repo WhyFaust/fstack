@@ -31,6 +31,50 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileDefault {
+    Ultra,
+    Always,
+}
+
+impl ProfileDefault {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ultra => "ultra",
+            Self::Always => "always",
+        }
+    }
+}
+
+fn profile_default(state: &State) -> Result<ProfileDefault> {
+    match io::read_limit(&state.directory.join("mode-default"), 16)?.as_deref() {
+        None | Some("ultra\n") => Ok(ProfileDefault::Ultra),
+        Some("always\n") => Ok(ProfileDefault::Always),
+        Some(_) => Err("Некорректное значение mode-default. Укажи always или ultra.".into()),
+    }
+}
+
+pub fn run_mode_default(arguments: &[OsString]) -> Result<()> {
+    let choice = match arguments {
+        [] => None,
+        [value] if value == "always" => Some(ProfileDefault::Always),
+        [value] if value == "ultra" => Some(ProfileDefault::Ultra),
+        _ => return Err("Использование: fstack mode-default [always|ultra]".into()),
+    };
+    let state = State::new(io::configured_directory("CODEX_HOME", ".codex")?)?;
+    io::profile_state(&state.directory, choice.is_some())?;
+    if let Some(choice) = choice {
+        let key = io::digest(&[&io::normalized(&state.directory)]);
+        let _lock = io::lock_key(&format!("default-{key}"), None)?;
+        let value = format!("{}\n", choice.name());
+        io::write(&state.directory.join("mode-default"), &value, true, None)?;
+        println!("{}", choice.name());
+    } else {
+        println!("{}", profile_default(&state)?.name());
+    }
+    Ok(())
+}
+
 fn matches(pattern: &str, value: &str) -> bool {
     regex::Regex::new(pattern).is_ok_and(|pattern| pattern.is_match(value))
 }
@@ -179,10 +223,13 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
             match previous {
                 Some(ManualChoice::Disabled) => None,
                 Some(ManualChoice::Enabled) => Some(Activation::Continue),
-                None if recorded.as_ref().is_some_and(|turn| turn.root_ultra) => {
-                    Some(Activation::Ultra)
-                }
-                None => None,
+                None => match recorded.as_ref().filter(|turn| turn.root) {
+                    Some(_) if profile_default(state)? == ProfileDefault::Always => {
+                        Some(Activation::Profile)
+                    }
+                    Some(turn) if turn.ultra => Some(Activation::Ultra),
+                    _ => None,
+                },
             }
         };
         activation_state.map_or_else(|| INACTIVE.into(), |state| activation(package, plan, state))
@@ -268,6 +315,7 @@ enum Activation {
     Continue,
     SingleTurn,
     Ultra,
+    Profile,
 }
 
 fn activation(package: &Path, plan: bool, state: Activation) -> String {
@@ -275,6 +323,7 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
         Activation::Restore => "При старте чата восстановлен faust-mode до /faust-mode-off.",
         Activation::SingleTurn => "В этом чате включён faust-mode на этот запрос. Состояние режима недоступно для этой рабочей папки.",
         Activation::Ultra => "В этом чате включён faust-mode на этот запрос по глубине ultra.",
+        Activation::Profile => "В этом чате включён faust-mode на этот запрос по настройке профиля.",
         _ => "В этом чате включён faust-mode до команды /faust-mode-off.",
     };
     let mut text = format!(
@@ -289,7 +338,7 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
     if plan {
         text.push_str(" Клиент в нативном Plan Mode. Подготовь план в формате клиента.");
     }
-    if !matches!(state, Activation::Continue) {
+    if !matches!(state, Activation::Continue | Activation::Profile) {
         match crate::package::skill_index(package) {
             Ok(index) => {
                 text.push('\n');

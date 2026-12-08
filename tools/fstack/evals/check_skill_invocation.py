@@ -342,6 +342,39 @@ stream_max_retries = 0
 
             texts = turn_texts(server, provider, start_thread(server, workspace), "Проверь временный чат.", effort="ultra")
             check_hook_context(texts, root, signals, active=False, index=False)
+
+            runtime = package / "bin" / ("fstack.exe" if os.name == "nt" else "fstack")
+
+            def mode_default(*args: str) -> str:
+                result = subprocess.run(
+                    [str(runtime), "mode-default", *args], cwd=workspace, env=env,
+                    stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                    timeout=30, check=True,
+                )
+                return result.stdout.strip()
+
+            if mode_default() != "ultra" or mode_default("always") != "always" or mode_default() != "always":
+                raise RuntimeError("Записанная настройка автовключения не читается из профиля")
+            profile_thread = start_thread(server, workspace, ephemeral=False)
+            for prompt, active in [
+                ("Проверь проект без ручной команды.", True),
+                ("/faust-mode-off", False),
+                ("Продолжи без координатора.", False),
+            ]:
+                texts = turn_texts(server, provider, profile_thread, prompt, effort="medium")
+                check_hook_context(texts, root, signals, active=active, index=False)
+                if active and not any("по настройке профиля" in text for text in texts):
+                    raise RuntimeError("Хук не указал настройку профиля как источник включения")
+            neighbor = start_thread(server, workspace, ephemeral=False)
+            texts = turn_texts(server, provider, neighbor, "Начни новый рабочий чат.", effort="medium")
+            check_hook_context(texts, root, signals, active=True, index=False)
+            texts = turn_texts(server, provider, start_thread(server, workspace),
+                               "Проверь временный чат с автовключением.", effort="medium")
+            check_hook_context(texts, root, signals, active=False, index=False)
+            if mode_default("ultra") != "ultra" or mode_default() != "ultra":
+                raise RuntimeError("Возврат к автовключению только на ultra не сохранён")
+            texts = turn_texts(server, provider, neighbor, "Продолжи с настройкой ultra.", effort="medium")
+            check_hook_context(texts, root, signals, active=False, index=False)
         except (RuntimeError, TimeoutError):
             phases = home / "windows-hook.log"
             if os.name == "nt":
@@ -359,7 +392,7 @@ stream_max_retries = 0
             provider.shutdown()
             thread.join()
     print(f"{run('--version').strip()}: проверены прямые вызовы всех {len(sources)} навыков, "
-          "обычный запрос, разбор имён и цитаты, индекс, ручное переключение, выбор глубины в постоянном и временном чате.")
+          "обычный запрос, разбор имён и цитаты, индекс, ручное переключение, глубина и настройка профиля.")
 
 
 if __name__ == "__main__":

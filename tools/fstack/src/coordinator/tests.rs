@@ -257,6 +257,80 @@ fn ultra_uses_only_the_verified_root_turn_and_manual_choice_wins() {
 }
 
 #[test]
+fn profile_default_requires_a_verified_root_turn() {
+    let f = Fixture::new();
+    let sessions = f.state.profile.join("sessions/2026/11/20");
+    fs::create_dir_all(&sessions).unwrap();
+    let transcript = sessions.join("rollout-2026-11-20T12-00-00-session.jsonl");
+    let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn","collaboration_mode_kind":"default"}});
+    let context = json!({"type":"turn_context","payload":{"turn_id":"turn","cwd":f.repo,"effort":"medium","collaboration_mode":{"mode":"default"}}});
+    let snapshot = |source: Value, use_context: bool| {
+        let meta = json!({"type":"session_meta","payload":{"id":"session","source":source}});
+        let mut rows = format!("{meta}\n{start}\n");
+        if use_context {
+            rows.push_str(&format!("{context}\n"));
+        }
+        fs::write(&transcript, rows).unwrap();
+    };
+    let submit = |prompt: &str| {
+        f.context(
+            "UserPromptSubmit",
+            json!({"prompt":prompt,"transcript_path":transcript}),
+        )
+    };
+
+    snapshot(json!("cli"), true);
+    assert_eq!(submit("Выполни задачу"), INACTIVE);
+    io::profile_state(&f.state.directory, true).unwrap();
+    let preference = f.state.directory.join("mode-default");
+    fs::write(&preference, "always\n").unwrap();
+    assert!(submit("Выполни задачу").contains("по настройке профиля"));
+    assert!(submit("Продолжи").contains(&package().join("docs/skills.md").display().to_string()));
+    assert!(!f.state.marker("session").exists());
+    assert_eq!(f.submit("Временный чат без журнала"), INACTIVE);
+    assert_eq!(
+        f.context(
+            "UserPromptSubmit",
+            json!({
+                "prompt":"Продолжи", "transcript_path":transcript, "turn_id":"other",
+            })
+        ),
+        INACTIVE
+    );
+    snapshot(json!("cli"), false);
+    assert_eq!(submit("Продолжи"), INACTIVE);
+    snapshot(json!({"subagent":{"thread_spawn":{}}}), true);
+    assert_eq!(submit("Выполни поручение"), INACTIVE);
+    snapshot(json!("cli"), true);
+    assert_eq!(submit("/faust-mode-off"), INACTIVE);
+    assert_eq!(submit("Продолжи"), INACTIVE);
+    assert!(submit("/faust-mode").contains("до команды"));
+    assert!(submit("Продолжи").contains("до команды"));
+}
+
+#[test]
+fn compact_turn_context_uses_the_mode_of_the_same_started_turn() {
+    let f = Fixture::new();
+    let sessions = f.state.profile.join("sessions/2026/11/20");
+    fs::create_dir_all(&sessions).unwrap();
+    let transcript = sessions.join("rollout-2026-11-20T12-00-00-session.jsonl");
+    let meta = json!({"type":"session_meta","payload":{"id":"session","source":"vscode"}});
+    let context =
+        json!({"type":"turn_context","payload":{"turn_id":"turn","cwd":f.repo,"effort":"ultra"}});
+    for plan in [false, true] {
+        let kind = if plan { "plan" } else { "default" };
+        let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn","collaboration_mode_kind":kind}});
+        fs::write(&transcript, format!("{meta}\n{start}\n{context}\n")).unwrap();
+        let result = f.context(
+            "UserPromptSubmit",
+            json!({"prompt":"Проверь", "transcript_path":transcript}),
+        );
+        assert!(result.contains("по глубине ultra"));
+        assert_eq!(result.contains("нативном Plan Mode"), plan);
+    }
+}
+
+#[test]
 fn failed_state_update_preserves_the_last_completed_choice() {
     let f = Fixture::new();
     assert!(f.submit("/faust-mode").contains("включён faust-mode"));

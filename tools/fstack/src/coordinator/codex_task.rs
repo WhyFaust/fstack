@@ -27,7 +27,8 @@ impl Mode {
 pub(super) struct Turn {
     pub mode: Mode,
     pub delegated: bool,
-    pub root_ultra: bool,
+    pub root: bool,
+    pub ultra: bool,
 }
 
 struct Transcript {
@@ -209,9 +210,10 @@ fn latest_turn(
                         return None;
                     }
                 }
-                let mode = Mode::read(&data["collaboration_mode"]["mode"])?;
-                if mode == Mode::Plan {
-                    active.mode = mode;
+                if let Some(mode) = data.get("collaboration_mode") {
+                    if Mode::read(&mode["mode"])? == Mode::Plan {
+                        active.mode = Mode::Plan;
+                    }
                 }
                 active.ultra = data["effort"] == "ultra";
                 active.context_seen = true;
@@ -234,7 +236,8 @@ fn latest_turn(
     (turn.context_seen || turn.mode == Mode::Plan).then_some(Turn {
         mode: turn.mode,
         delegated: turn.delegated,
-        root_ultra: turn.ultra && !turn.delegated && transcript.header["source"].is_string(),
+        root: turn.context_seen && !turn.delegated && transcript.header["source"].is_string(),
+        ultra: turn.ultra,
     })
 }
 

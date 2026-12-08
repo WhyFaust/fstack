@@ -23,6 +23,9 @@ fn main_result() -> Result<()> {
     if command == "doctor" {
         return installation::doctor::run(&arguments[1..]);
     }
+    if command == "mode-default" {
+        return coordinator::run_mode_default(&arguments[1..]);
+    }
     let root = package_root(package)?;
     match (command, arguments.len()) {
         ("gitlab-ci-action", 1) => return gitlab_ci::run(std::io::stdin().lock()),
@@ -34,7 +37,7 @@ fn main_result() -> Result<()> {
         ("check-new-skill", 2) => package::check_new_skill(&root, arguments[1].to_str().ok_or("Некорректное имя навыка")?)?,
         ("resources", 3) => package::resources(Path::new(&arguments[2]), Path::new(&arguments[1]))?,
         ("metadata", 2) => println!("{}", package::metadata(Path::new(&arguments[1]))?),
-        _ => return Err("Использование: fstack [--package ROOT] doctor [--codex PATH] [--json] | hook EVENT | gitlab-ci-action | release | review [JSON] | check-installation | check-package ROOT | check-new-skill NAME | resources ROOT FOLDER | metadata PATH".into()),
+        _ => return Err("Использование: fstack [--package ROOT] doctor [--codex PATH] [--json] | mode-default [always|ultra] | hook EVENT | gitlab-ci-action | release | review [JSON] | check-installation | check-package ROOT | check-new-skill NAME | resources ROOT FOLDER | metadata PATH".into()),
     }
     Ok(())
 }
