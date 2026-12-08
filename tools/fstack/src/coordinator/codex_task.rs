@@ -27,7 +27,7 @@ impl Mode {
 pub(super) struct Turn {
     pub mode: Mode,
     pub delegated: bool,
-    pub root_ultra: bool,
+    pub root: bool,
 }
 
 struct Transcript {
@@ -149,7 +149,6 @@ struct ActiveTurn {
     mode: Mode,
     context_seen: bool,
     delegated: bool,
-    ultra: bool,
 }
 
 fn latest_turn(
@@ -187,7 +186,6 @@ fn latest_turn(
                         mode,
                         context_seen: false,
                         delegated: app_task(data, &data["turn_id"]),
-                        ultra: false,
                     })
             });
             communication = false;
@@ -209,11 +207,11 @@ fn latest_turn(
                         return None;
                     }
                 }
-                let mode = Mode::read(&data["collaboration_mode"]["mode"])?;
-                if mode == Mode::Plan {
-                    active.mode = mode;
+                if let Some(mode) = data.get("collaboration_mode") {
+                    if Mode::read(&mode["mode"])? == Mode::Plan {
+                        active.mode = Mode::Plan;
+                    }
                 }
-                active.ultra = data["effort"] == "ultra";
                 active.context_seen = true;
             }
             (Some("inter_agent_communication_metadata"), _) => {
@@ -234,7 +232,7 @@ fn latest_turn(
     (turn.context_seen || turn.mode == Mode::Plan).then_some(Turn {
         mode: turn.mode,
         delegated: turn.delegated,
-        root_ultra: turn.ultra && !turn.delegated && transcript.header["source"].is_string(),
+        root: turn.context_seen && !turn.delegated && transcript.header["source"].is_string(),
     })
 }
 
@@ -253,7 +251,21 @@ pub(super) fn current(
         .ok_or("журнал чата отсутствует, недоступен или имеет неизвестный заголовок")?;
     let mut turn = latest_turn(&local, Some(cwd), turn)
         .ok_or("в журнале не подтверждены параметры текущего хода")?;
-    turn.delegated &=
-        local.header["originator"] == "Codex Desktop" && local.header["source"] == "vscode";
+    let t3_delivery = local.header["originator"] == "T3 Code"
+        && local.header["source"] == "vscode"
+        && payload["prompt"]
+            .as_str()
+            .and_then(|prompt| prompt.lines().next())
+            .is_some_and(|line| {
+                matches(
+                    r#"\A\[T3 Code: the agent in T3 thread "[^"\r\n]+" sent this message, not the user\.\]\z"#,
+                    line,
+                )
+            });
+    turn.root &= !t3_delivery;
+    turn.delegated = t3_delivery
+        || (turn.delegated
+            && local.header["originator"] == "Codex Desktop"
+            && local.header["source"] == "vscode");
     Ok(Some(turn))
 }

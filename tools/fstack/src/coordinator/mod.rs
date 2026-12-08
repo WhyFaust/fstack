@@ -31,6 +31,40 @@ impl State {
     }
 }
 
+fn profile_auto_enabled(state: &State) -> Result<bool> {
+    match io::read_limit(&state.directory.join("mode-default"), 16)?.as_deref() {
+        None | Some("manual\n") => Ok(false),
+        Some("always\n") => Ok(true),
+        Some(_) => Err("Некорректное значение mode-default. Укажи always или manual.".into()),
+    }
+}
+
+pub fn run_mode_default(arguments: &[OsString]) -> Result<()> {
+    let choice = match arguments {
+        [] => None,
+        [value] if value == "always" => Some("always"),
+        [value] if value == "manual" => Some("manual"),
+        _ => return Err("Использование: fstack mode-default [always|manual]".into()),
+    };
+    let state = State::new(io::configured_directory("CODEX_HOME", ".codex")?)?;
+    io::profile_state(&state.directory, choice.is_some())?;
+    if let Some(choice) = choice {
+        let key = io::digest(&[&io::normalized(&state.directory)]);
+        let _lock = io::lock_key(&format!("default-{key}"), None)?;
+        let value = format!("{choice}\n");
+        io::write(&state.directory.join("mode-default"), &value, true, None)?;
+        println!("{choice}");
+    } else {
+        let choice = if profile_auto_enabled(&state)? {
+            "always"
+        } else {
+            "manual"
+        };
+        println!("{choice}");
+    }
+    Ok(())
+}
+
 fn matches(pattern: &str, value: &str) -> bool {
     regex::Regex::new(pattern).is_ok_and(|pattern| pattern.is_match(value))
 }
@@ -164,6 +198,10 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
         .then(|| payload["prompt"].as_str().and_then(mode_command))
         .flatten();
     let previous = previous_chat_mode(state, cwd, session, command)?;
+    let profile_auto = event == "UserPromptSubmit"
+        && command.is_none()
+        && previous.is_none()
+        && profile_auto_enabled(state)?;
     let context = if event == "SessionStart" {
         if previous == Some(ManualChoice::Enabled) {
             activation(package, plan, Activation::Restore)
@@ -173,22 +211,27 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
             SESSION_START.into()
         }
     } else {
-        let activation_state = if let Some(enable) = command {
-            enable.then_some(Activation::Enter)
-        } else {
-            match previous {
-                Some(ManualChoice::Disabled) => None,
-                Some(ManualChoice::Enabled) => Some(Activation::Continue),
-                None if recorded.as_ref().is_some_and(|turn| turn.root_ultra) => {
-                    Some(Activation::Ultra)
-                }
-                None => None,
+        let activation_state = match (command, previous) {
+            (Some(true), _) => Some(Activation::Enter),
+            (None, Some(ManualChoice::Enabled)) => Some(Activation::Continue),
+            (None, None) if profile_auto && recorded.as_ref().is_some_and(|turn| turn.root) => {
+                Some(Activation::Profile)
             }
+            _ => None,
         };
-        activation_state.map_or_else(|| INACTIVE.into(), |state| activation(package, plan, state))
+        match activation_state {
+            Some(state) => activation(package, plan, state),
+            None if command.is_none()
+                && previous.is_none()
+                && recorded.as_ref().is_some_and(|turn| turn.delegated) =>
+            {
+                WORKER.into()
+            }
+            None => INACTIVE.into(),
+        }
     };
     let mut output = extra(event, context);
-    if event == "UserPromptSubmit" && previous.is_none() && command.is_none() {
+    if profile_auto {
         if let Some(problem) = journal_problem {
             output["systemMessage"] = json!(format!(
                 "fstack не смог проверить автовключение: {problem}. Режим можно включить командой /faust-mode."
@@ -267,14 +310,14 @@ enum Activation {
     Restore,
     Continue,
     SingleTurn,
-    Ultra,
+    Profile,
 }
 
 fn activation(package: &Path, plan: bool, state: Activation) -> String {
     let status = match state {
         Activation::Restore => "При старте чата восстановлен faust-mode до /faust-mode-off.",
         Activation::SingleTurn => "В этом чате включён faust-mode на этот запрос. Состояние режима недоступно для этой рабочей папки.",
-        Activation::Ultra => "В этом чате включён faust-mode на этот запрос по глубине ultra.",
+        Activation::Profile => "В этом чате включён faust-mode на этот запрос по настройке профиля.",
         _ => "В этом чате включён faust-mode до команды /faust-mode-off.",
     };
     let mut text = format!(
@@ -289,7 +332,7 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
     if plan {
         text.push_str(" Клиент в нативном Plan Mode. Подготовь план в формате клиента.");
     }
-    if !matches!(state, Activation::Continue) {
+    if !matches!(state, Activation::Continue | Activation::Profile) {
         match crate::package::skill_index(package) {
             Ok(index) => {
                 text.push('\n');
