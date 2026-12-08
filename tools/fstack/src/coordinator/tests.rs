@@ -189,85 +189,17 @@ fn native_child_uses_parent_session_without_changing_its_coordinator_choice() {
 }
 
 #[test]
-fn ultra_uses_only_the_verified_root_turn_and_manual_choice_wins() {
-    let f = Fixture::new();
-    let sessions = f.state.profile.join("sessions/2026/11/20");
-    fs::create_dir_all(&sessions).unwrap();
-    let transcript = sessions.join("rollout-2026-11-20T12-00-00-session.jsonl");
-    let snapshot = |source: Value, cwd: &Path, effort: &str| {
-        let meta = json!({"type":"session_meta","payload":{"id":"session","source":source}});
-        let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn","collaboration_mode_kind":"default"}});
-        let context = json!({"type":"turn_context","payload":{"turn_id":"turn","cwd":cwd,"effort":effort,"collaboration_mode":{"mode":"default"}}});
-        fs::write(&transcript, format!("{meta}\n{start}\n{context}\n")).unwrap();
-    };
-    let submit = |prompt: &str, fields: Value| {
-        let mut extra = json!({"prompt":prompt,"transcript_path":transcript});
-        extra
-            .as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
-        f.context("UserPromptSubmit", extra)
-    };
-    snapshot(json!("vscode"), &f.repo, "ultra");
-    assert!(submit("Проверь модуль", json!({})).contains("по глубине ultra"));
-    assert!(!f.state.directory.exists());
-    let check_journal = |prompt: &str, path: &Path| {
-        f.hook(
-            "UserPromptSubmit",
-            json!({"prompt":prompt,"transcript_path":path}),
-        )
-    };
-    assert!(check_journal("Проверь модуль", &transcript)["systemMessage"].is_null());
-    let missing = check_journal("Проверь модуль", &sessions.join("missing.jsonl"));
-    assert!(missing["systemMessage"]
-        .as_str()
-        .unwrap()
-        .contains("журнал"));
-    assert!(!missing.to_string().contains(sessions.to_str().unwrap()));
-    let invalid = fs::read_to_string(&transcript)
-        .unwrap()
-        .replace("\"mode\":\"default\"", "\"kind\":\"default\"");
-    fs::write(&transcript, invalid).unwrap();
-    let output = check_journal("Проверь модуль", &transcript);
-    assert!(output["systemMessage"]
-        .as_str()
-        .unwrap()
-        .contains("текущего хода"));
-    assert_eq!(output["hookSpecificOutput"]["additionalContext"], INACTIVE);
-    assert!(check_journal("/faust-mode-off", &transcript)["systemMessage"].is_null());
-    assert!(check_journal("Продолжи", &transcript)["systemMessage"].is_null());
-    assert!(check_journal("/faust-mode", &transcript)["systemMessage"].is_null());
-    let marker = f.state.marker("session");
-    fs::remove_file(marker).unwrap();
-    snapshot(json!("vscode"), &f.repo, "ultra");
-    assert!(submit("Продолжи", json!({"turn_id":"other"})).contains("выключен"));
-    assert!(submit("Продолжи", json!({"permission_mode":"plan"})).contains("нативном Plan Mode"));
-    snapshot(json!("vscode"), &f.base, "ultra");
-    assert!(submit("Проверь", json!({})).contains("выключен"));
-    snapshot(json!({"subagent":{"thread_spawn":{}}}), &f.repo, "ultra");
-    assert!(submit("Проверь", json!({})).contains("выключен"));
-    snapshot(json!("cli"), &f.repo, "low");
-    assert!(submit("Проверь", json!({"effort":"ultra"})).contains("выключен"));
-    snapshot(json!("cli"), &f.repo, "ultra");
-    assert!(submit("/faust-mode-off", json!({})).contains("выключен"));
-    assert!(submit("Продолжи", json!({})).contains("выключен"));
-    assert!(submit("/faust-mode", json!({})).contains("до команды"));
-    assert!(submit("/faust-mode-off", json!({})).contains("выключен"));
-    assert!(submit("Продолжи", json!({})).contains("выключен"));
-}
-
-#[test]
 fn profile_default_requires_a_verified_root_turn() {
     let f = Fixture::new();
     let sessions = f.state.profile.join("sessions/2026/11/20");
     fs::create_dir_all(&sessions).unwrap();
     let transcript = sessions.join("rollout-2026-11-20T12-00-00-session.jsonl");
     let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn","collaboration_mode_kind":"default"}});
-    let context = json!({"type":"turn_context","payload":{"turn_id":"turn","cwd":f.repo,"effort":"medium","collaboration_mode":{"mode":"default"}}});
-    let snapshot = |source: Value, use_context: bool| {
+    let snapshot = |source: Value, cwd: &Path, mode: Value| {
         let meta = json!({"type":"session_meta","payload":{"id":"session","source":source}});
         let mut rows = format!("{meta}\n{start}\n");
-        if use_context {
+        if !mode.is_null() {
+            let context = json!({"type":"turn_context","payload":{"turn_id":"turn","cwd":cwd,"collaboration_mode":mode}});
             rows.push_str(&format!("{context}\n"));
         }
         fs::write(&transcript, rows).unwrap();
@@ -279,13 +211,30 @@ fn profile_default_requires_a_verified_root_turn() {
         )
     };
 
-    snapshot(json!("cli"), true);
+    let default_mode = json!({"mode":"default"});
+    let missing_journal = || {
+        f.hook(
+            "UserPromptSubmit",
+            json!({
+                "prompt":"Продолжи", "transcript_path":sessions.join("missing.jsonl"),
+            }),
+        )
+    };
+    snapshot(json!("cli"), &f.repo, default_mode.clone());
     assert_eq!(submit("Выполни задачу"), INACTIVE);
+    assert!(missing_journal()["systemMessage"].is_null());
+    assert!(!f.state.directory.exists());
     io::profile_state(&f.state.directory, true).unwrap();
     let preference = f.state.directory.join("mode-default");
     fs::write(&preference, "always\n").unwrap();
     assert!(submit("Выполни задачу").contains("по настройке профиля"));
     assert!(submit("Продолжи").contains(&package().join("docs/skills.md").display().to_string()));
+    let missing = missing_journal();
+    assert!(missing["systemMessage"]
+        .as_str()
+        .unwrap()
+        .contains("журнал"));
+    assert!(!missing.to_string().contains(sessions.to_str().unwrap()));
     assert!(!f.state.marker("session").exists());
     assert_eq!(f.submit("Временный чат без журнала"), INACTIVE);
     assert_eq!(
@@ -297,11 +246,19 @@ fn profile_default_requires_a_verified_root_turn() {
         ),
         INACTIVE
     );
-    snapshot(json!("cli"), false);
+    snapshot(json!("cli"), &f.repo, Value::Null);
     assert_eq!(submit("Продолжи"), INACTIVE);
-    snapshot(json!({"subagent":{"thread_spawn":{}}}), true);
+    snapshot(json!("cli"), &f.repo, json!({"kind":"default"}));
+    assert_eq!(submit("Продолжи"), INACTIVE);
+    snapshot(json!("cli"), &f.base, default_mode.clone());
+    assert_eq!(submit("Продолжи"), INACTIVE);
+    snapshot(
+        json!({"subagent":{"thread_spawn":{}}}),
+        &f.repo,
+        default_mode.clone(),
+    );
     assert_eq!(submit("Выполни поручение"), INACTIVE);
-    snapshot(json!("cli"), true);
+    snapshot(json!("cli"), &f.repo, default_mode);
     assert_eq!(submit("/faust-mode-off"), INACTIVE);
     assert_eq!(submit("Продолжи"), INACTIVE);
     assert!(submit("/faust-mode").contains("до команды"));
@@ -314,9 +271,10 @@ fn compact_turn_context_uses_the_mode_of_the_same_started_turn() {
     let sessions = f.state.profile.join("sessions/2026/11/20");
     fs::create_dir_all(&sessions).unwrap();
     let transcript = sessions.join("rollout-2026-11-20T12-00-00-session.jsonl");
+    io::profile_state(&f.state.directory, true).unwrap();
+    fs::write(f.state.directory.join("mode-default"), "always\n").unwrap();
     let meta = json!({"type":"session_meta","payload":{"id":"session","source":"vscode"}});
-    let context =
-        json!({"type":"turn_context","payload":{"turn_id":"turn","cwd":f.repo,"effort":"ultra"}});
+    let context = json!({"type":"turn_context","payload":{"turn_id":"turn","cwd":f.repo}});
     for plan in [false, true] {
         let kind = if plan { "plan" } else { "default" };
         let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn","collaboration_mode_kind":kind}});
@@ -325,7 +283,7 @@ fn compact_turn_context_uses_the_mode_of_the_same_started_turn() {
             "UserPromptSubmit",
             json!({"prompt":"Проверь", "transcript_path":transcript}),
         );
-        assert!(result.contains("по глубине ultra"));
+        assert!(result.contains("по настройке профиля"));
         assert_eq!(result.contains("нативном Plan Mode"), plan);
     }
 }
@@ -339,11 +297,10 @@ fn t3_agent_delivery_stays_a_worker_with_profile_automation() {
     io::profile_state(&f.state.directory, true).unwrap();
     fs::write(f.state.directory.join("mode-default"), "always\n").unwrap();
 
-    let submit = |originator: &str, id: &str, prompt: &str, effort: &str| {
+    let submit = |originator: &str, id: &str, prompt: &str| {
         let meta = json!({"type":"session_meta","payload":{"id":"session","source":"vscode","originator":originator,"thread_source":"user"}});
         let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":id,"collaboration_mode_kind":"default","root_turn_id":id,"turn_attribution":{"turn_id":id,"turn_trigger":null,"parent_turn_id":null,"root_turn_id":id}}});
-        let context =
-            json!({"type":"turn_context","payload":{"turn_id":id,"cwd":f.repo,"effort":effort}});
+        let context = json!({"type":"turn_context","payload":{"turn_id":id,"cwd":f.repo}});
         fs::write(&transcript, format!("{meta}\n{start}\n{context}\n")).unwrap();
         f.context(
             "UserPromptSubmit",
@@ -351,21 +308,16 @@ fn t3_agent_delivery_stays_a_worker_with_profile_automation() {
         )
     };
     let delivered = "[T3 Code: the agent in T3 thread \"mcp:launch:source\" sent this message, not the user.]\n\nПроверь пакет.";
-    assert_eq!(submit("T3 Code", "first", delivered, "medium"), WORKER);
-    assert_eq!(submit("T3 Code", "second", delivered, "ultra"), WORKER);
+    assert_eq!(submit("T3 Code", "first", delivered), WORKER);
+    assert_eq!(submit("T3 Code", "second", delivered), WORKER);
     assert!(!f.state.marker("session").exists());
-    assert!(
-        submit("T3 Code", "third", "Продолжи проверку.", "medium").contains("по настройке профиля")
-    );
-    assert!(submit("Codex Desktop", "fourth", delivered, "medium").contains("по настройке профиля"));
-    assert!(submit("T3 Code", "fifth", "Объясни пример:\n\n[T3 Code: the agent in T3 thread \"source\" sent this message, not the user.]", "medium").contains("по настройке профиля"));
-    assert_eq!(
-        submit("T3 Code", "sixth", "/faust-mode-off", "medium"),
-        INACTIVE
-    );
-    assert_eq!(submit("T3 Code", "seventh", delivered, "medium"), INACTIVE);
-    assert!(submit("T3 Code", "eighth", "/faust-mode", "medium").contains("до команды"));
-    assert!(submit("T3 Code", "ninth", delivered, "medium").contains("до команды"));
+    assert!(submit("T3 Code", "third", "Продолжи проверку.").contains("по настройке профиля"));
+    assert!(submit("Codex Desktop", "fourth", delivered).contains("по настройке профиля"));
+    assert!(submit("T3 Code", "fifth", "Объясни пример:\n\n[T3 Code: the agent in T3 thread \"source\" sent this message, not the user.]").contains("по настройке профиля"));
+    assert_eq!(submit("T3 Code", "sixth", "/faust-mode-off"), INACTIVE);
+    assert_eq!(submit("T3 Code", "seventh", delivered), INACTIVE);
+    assert!(submit("T3 Code", "eighth", "/faust-mode").contains("до команды"));
+    assert!(submit("T3 Code", "ninth", delivered).contains("до команды"));
 }
 
 #[test]

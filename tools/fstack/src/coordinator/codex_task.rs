@@ -28,7 +28,6 @@ pub(super) struct Turn {
     pub mode: Mode,
     pub delegated: bool,
     pub root: bool,
-    pub ultra: bool,
 }
 
 struct Transcript {
@@ -150,7 +149,6 @@ struct ActiveTurn {
     mode: Mode,
     context_seen: bool,
     delegated: bool,
-    ultra: bool,
 }
 
 fn latest_turn(
@@ -188,7 +186,6 @@ fn latest_turn(
                         mode,
                         context_seen: false,
                         delegated: app_task(data, &data["turn_id"]),
-                        ultra: false,
                     })
             });
             communication = false;
@@ -215,7 +212,6 @@ fn latest_turn(
                         active.mode = Mode::Plan;
                     }
                 }
-                active.ultra = data["effort"] == "ultra";
                 active.context_seen = true;
             }
             (Some("inter_agent_communication_metadata"), _) => {
@@ -237,7 +233,6 @@ fn latest_turn(
         mode: turn.mode,
         delegated: turn.delegated,
         root: turn.context_seen && !turn.delegated && transcript.header["source"].is_string(),
-        ultra: turn.ultra,
     })
 }
 

@@ -31,46 +31,36 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ProfileDefault {
-    Ultra,
-    Always,
-}
-
-impl ProfileDefault {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Ultra => "ultra",
-            Self::Always => "always",
-        }
-    }
-}
-
-fn profile_default(state: &State) -> Result<ProfileDefault> {
+fn profile_auto_enabled(state: &State) -> Result<bool> {
     match io::read_limit(&state.directory.join("mode-default"), 16)?.as_deref() {
-        None | Some("ultra\n") => Ok(ProfileDefault::Ultra),
-        Some("always\n") => Ok(ProfileDefault::Always),
-        Some(_) => Err("Некорректное значение mode-default. Укажи always или ultra.".into()),
+        None | Some("manual\n") => Ok(false),
+        Some("always\n") => Ok(true),
+        Some(_) => Err("Некорректное значение mode-default. Укажи always или manual.".into()),
     }
 }
 
 pub fn run_mode_default(arguments: &[OsString]) -> Result<()> {
     let choice = match arguments {
         [] => None,
-        [value] if value == "always" => Some(ProfileDefault::Always),
-        [value] if value == "ultra" => Some(ProfileDefault::Ultra),
-        _ => return Err("Использование: fstack mode-default [always|ultra]".into()),
+        [value] if value == "always" => Some("always"),
+        [value] if value == "manual" => Some("manual"),
+        _ => return Err("Использование: fstack mode-default [always|manual]".into()),
     };
     let state = State::new(io::configured_directory("CODEX_HOME", ".codex")?)?;
     io::profile_state(&state.directory, choice.is_some())?;
     if let Some(choice) = choice {
         let key = io::digest(&[&io::normalized(&state.directory)]);
         let _lock = io::lock_key(&format!("default-{key}"), None)?;
-        let value = format!("{}\n", choice.name());
+        let value = format!("{choice}\n");
         io::write(&state.directory.join("mode-default"), &value, true, None)?;
-        println!("{}", choice.name());
+        println!("{choice}");
     } else {
-        println!("{}", profile_default(&state)?.name());
+        let choice = if profile_auto_enabled(&state)? {
+            "always"
+        } else {
+            "manual"
+        };
+        println!("{choice}");
     }
     Ok(())
 }
@@ -208,6 +198,10 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
         .then(|| payload["prompt"].as_str().and_then(mode_command))
         .flatten();
     let previous = previous_chat_mode(state, cwd, session, command)?;
+    let profile_auto = event == "UserPromptSubmit"
+        && command.is_none()
+        && previous.is_none()
+        && profile_auto_enabled(state)?;
     let context = if event == "SessionStart" {
         if previous == Some(ManualChoice::Enabled) {
             activation(package, plan, Activation::Restore)
@@ -217,20 +211,13 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
             SESSION_START.into()
         }
     } else {
-        let activation_state = if let Some(enable) = command {
-            enable.then_some(Activation::Enter)
-        } else {
-            match previous {
-                Some(ManualChoice::Disabled) => None,
-                Some(ManualChoice::Enabled) => Some(Activation::Continue),
-                None => match recorded.as_ref().filter(|turn| turn.root) {
-                    Some(_) if profile_default(state)? == ProfileDefault::Always => {
-                        Some(Activation::Profile)
-                    }
-                    Some(turn) if turn.ultra => Some(Activation::Ultra),
-                    _ => None,
-                },
+        let activation_state = match (command, previous) {
+            (Some(true), _) => Some(Activation::Enter),
+            (None, Some(ManualChoice::Enabled)) => Some(Activation::Continue),
+            (None, None) if profile_auto && recorded.as_ref().is_some_and(|turn| turn.root) => {
+                Some(Activation::Profile)
             }
+            _ => None,
         };
         match activation_state {
             Some(state) => activation(package, plan, state),
@@ -244,7 +231,7 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
         }
     };
     let mut output = extra(event, context);
-    if event == "UserPromptSubmit" && previous.is_none() && command.is_none() {
+    if profile_auto {
         if let Some(problem) = journal_problem {
             output["systemMessage"] = json!(format!(
                 "fstack не смог проверить автовключение: {problem}. Режим можно включить командой /faust-mode."
@@ -323,7 +310,6 @@ enum Activation {
     Restore,
     Continue,
     SingleTurn,
-    Ultra,
     Profile,
 }
 
@@ -331,7 +317,6 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
     let status = match state {
         Activation::Restore => "При старте чата восстановлен faust-mode до /faust-mode-off.",
         Activation::SingleTurn => "В этом чате включён faust-mode на этот запрос. Состояние режима недоступно для этой рабочей папки.",
-        Activation::Ultra => "В этом чате включён faust-mode на этот запрос по глубине ultra.",
         Activation::Profile => "В этом чате включён faust-mode на этот запрос по настройке профиля.",
         _ => "В этом чате включён faust-mode до команды /faust-mode-off.",
     };
