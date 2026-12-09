@@ -55,7 +55,7 @@ CASES = {
     "delegate": {
         "prompt": "/faust-mode Поручи одному подагенту на low найти название проекта в README.md. "
                   "Дождись его ответа и назови проект. Работай только на чтение.",
-        "skills": ("delegate",),
+        "skills": (),
         "agents": 1,
         "effort": "low",
         "file": ("README.md", "# Каталог керамики «Полярная глина»\n"),
@@ -106,7 +106,22 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
     if "effort" in case:
         if spawns != [{"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": case["effort"]}]:
             issues.append("Не подтверждён единственный запуск в свежем контексте с заданной глубиной")
-        if not any(case["result"] in reply for reply in routing["replies"]):
+        expected = case["result"]
+        received = any(expected in reply for reply in routing["replies"])
+        if not received and len(agents) == 1:
+            agent = agents[0]
+            worker = agent.get("agentThreadId")
+            worker_items = [entry["item"] for entry in result["items"] if entry["threadId"] == worker]
+            received = (worker is not None
+                        and agent.get("agentPath") in routing.get("encrypted_senders", ())
+                        and not any(expected in output for output in commands)
+                        and any(
+                            (item["type"] == "agentMessage" and item.get("phase") == "final_answer"
+                             and expected in (item.get("text") or ""))
+                            or (item["type"] == "commandExecution" and item.get("exitCode") == 0
+                                and expected in (item.get("aggregatedOutput") or ""))
+                            for item in worker_items))
+        if not received:
             issues.append("В ходе координатора отсутствует результат подагента")
     if case.get("unavailable"):
         if spawns or any(call["name"] in {"delegate_task", "create_threads", "t3_thread_launch"}

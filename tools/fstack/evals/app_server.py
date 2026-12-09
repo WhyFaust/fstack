@@ -264,6 +264,7 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
         raise ClientError("Не найден единственный журнал проверки маршрута")
     calls, skills, replies = [], [], []
     wait_calls = set()
+    encrypted_senders = set()
     with logs[0].open(encoding="utf-8") as stream:
         for line in stream:
             row = json.loads(line)
@@ -279,7 +280,10 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
                     wait_calls.add(item["call_id"])
                 calls.append(call)
             elif item["type"] == "agent_message" and item.get("recipient") == "/root":
-                replies.append(" ".join(part.get("text", "") for part in item["content"]))
+                content = item["content"]
+                replies.append(" ".join(part.get("text", "") for part in content))
+                if item.get("author") and any(part.get("encrypted_content") for part in content):
+                    encrypted_senders.add(item["author"])
             elif item["type"] == "function_call_output" and item["call_id"] in wait_calls:
                 output = item["output"]
                 replies.append(output if isinstance(output, str) else json.dumps(output, ensure_ascii=False))
@@ -288,7 +292,8 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
                     match = re.match(r"<skill>\s*<name>([^<]+)</name>", part.get("text", "").lstrip())
                     if match:
                         skills.append(match.group(1))
-    return {"calls": calls, "skills_supplied": skills, "replies": replies}
+    return {"calls": calls, "skills_supplied": skills, "replies": replies,
+            "encrypted_senders": sorted(encrypted_senders)}
 
 
 def run(executable: str, home: Path, workspace: Path, prompt: str, instructions: str,
