@@ -1,19 +1,24 @@
 """Измеряет штатные вызовы координатора с проверкой контекста каждого ответа."""
 import argparse
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+from http.client import HTTPException
 import json
 import math
 import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.request import urlopen
+from zipfile import BadZipFile, ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -27,6 +32,8 @@ WARMUPS = {"cold_inactive": 0, "explicit_activation": 0, "warm_continuation": 1}
 ACTIVE = "В этом чате включён faust-mode до команды /faust-mode-off."
 INACTIVE = "Faust-mode выключен."
 Observation = dict[str, str | int]
+REPOSITORY = "WhyFaust/fstack"
+RELEASE_TIMES = ("open_seconds", "ready_seconds", "warm_open_seconds", "warm_ready_seconds")
 
 
 def fingerprint(paths: Iterable[Path], root: Path = ROOT) -> str:
@@ -271,6 +278,152 @@ def report(args: argparse.Namespace) -> None:
     print(json.dumps({name: summary(result["samples_ms"]) for name, result in data["results"].items()}, ensure_ascii=False))
 
 
+def release_target() -> str:
+    system, machine = platform.system(), platform.machine().lower()
+    targets = {
+        ("Windows", "amd64"): "x86_64-pc-windows-msvc",
+        ("Linux", "x86_64"): "x86_64-unknown-linux-gnu",
+        ("Darwin", "x86_64"): "x86_64-apple-darwin",
+        ("Darwin", "arm64"): "aarch64-apple-darwin",
+    }
+    if (system, machine) not in targets:
+        raise ValueError(f"Выпуск не поддерживает {system} {machine}")
+    return targets[system, machine]
+
+
+class PackagePreparationError(RuntimeError):
+    def __init__(self, stage: str, error: Exception):
+        super().__init__(str(error))
+        self.stage = stage
+
+
+@contextmanager
+def preparation(stage: str):
+    try:
+        yield
+    except (OSError, ValueError, HTTPException, BadZipFile, subprocess.SubprocessError) as error:
+        raise PackagePreparationError(stage, error) from error
+
+
+def published_package(tag: str, target: str, directory: Path, identity: dict) -> Path:
+    asset = f"fstack-{tag[1:]}-{target}.zip"
+    identity["archive"] = asset
+    with preparation("tag"):
+        directory.mkdir()
+        ref = f"refs/tags/{tag}"
+        refs = dict(line.split()[::-1] for line in subprocess.check_output(
+            ["git", "ls-remote", "--exit-code", f"https://github.com/{REPOSITORY}.git", ref, f"{ref}^{{}}"],
+            cwd=directory, text=True, timeout=30,
+        ).splitlines())
+        revision = refs.get(f"{ref}^{{}}") or refs.get(ref)
+        if not revision or not re.fullmatch(r"[a-f0-9]{40}", revision):
+            raise ValueError(f"Git не подтвердил SHA тега {tag}")
+        identity["revision"] = revision
+    with preparation("download"):
+        for name in (asset, f"{asset}.sha256"):
+            url = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
+            with urlopen(url, timeout=60) as response, (directory / name).open("wb") as target_file:
+                shutil.copyfileobj(response, target_file)
+    archive = directory / asset
+    with preparation("checksum"):
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if (directory / f"{asset}.sha256").read_text(encoding="ascii").strip() != f"{digest}  {asset}":
+            raise ValueError(f"SHA-256 архива {asset} не совпадает с опубликованной суммой")
+        identity["archive_sha256"] = digest
+    with preparation("package"):
+        root = directory / "fstack"
+        with ZipFile(archive) as package:
+            package.extractall(directory)
+        binary = root / "bin" / ("fstack.exe" if os.name == "nt" else "fstack")
+        if os.name != "nt":
+            binary.chmod(0o755)
+        if (root / "launchers/package-version").read_text(encoding="ascii").strip() != tag[1:]:
+            raise ValueError(f"Версия в архиве {asset} отличается от тега")
+        identity["runtime_id"] = (root / "launchers/runtime-id").read_text(encoding="ascii").strip()
+        with binary.open("rb") as stream:
+            identity["binary_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return root
+
+
+def release_statistics(observations: list[dict]) -> dict:
+    results = {}
+    for metric in RELEASE_TIMES:
+        values = [round(row[metric] * 1000, 3) for row in observations]
+        results[metric.removesuffix("_seconds")] = {
+            "samples_ms": values, "min_ms": min(values), "max_ms": max(values), **summary(values),
+        }
+    return results
+
+
+def measure_releases(args: argparse.Namespace) -> None:
+    sys.path.insert(0, str(ROOT / "tools/fstack/evals"))
+    from check_skill_invocation import check
+
+    target = release_target()
+    codex = str(Path(args.codex).resolve(strict=True))
+    client = subprocess.check_output([codex, "--version"], encoding="utf-8", timeout=10).strip()
+    releases = {}
+    tags = args.tags
+    with tempfile.TemporaryDirectory(prefix="fstack-release-bench-") as temporary:
+        scratch = Path(temporary).resolve()
+        packages = {}
+        identities = {tag: {"client": client} for tag in tags}
+        preparation_results = {}
+        for tag in tags:
+            try:
+                packages[tag] = published_package(tag, target, scratch / tag, identities[tag])
+            except PackagePreparationError as error:
+                preparation_results[tag] = {"status": "failed", "stage": error.stage, "error": str(error)}
+                print(f"{tag} [{error.stage}]: {error}", file=sys.stderr, flush=True)
+            else:
+                preparation_results[tag] = {"status": "ready"}
+        observations = {tag: [] for tag in tags}
+        failures = {tag: [] for tag in tags}
+        for sample in range(args.samples):
+            for tag in tags if sample % 2 == 0 else reversed(tags):
+                if tag not in packages:
+                    continue
+                identity = identities[tag]
+                try:
+                    with tempfile.TemporaryDirectory(dir=scratch) as area:
+                        result = check(packages[tag], codex, Path(area), measure_cold=True)
+                    if (result["package_version"] != tag[1:]
+                            or any(result[key] != identity[key] for key in ("runtime_id", "binary_sha256", "client"))):
+                        raise ValueError("Codex установил другую версию или изменился клиент либо бинарник")
+                    release_statistics([result])
+                    for key in ("cold_hook_input_bytes", "warm_hook_input_bytes"):
+                        if type(result[key]) is not int or result[key] < 1:
+                            raise ValueError("Отсутствует измерение контекста хука")
+                except (RuntimeError, TimeoutError, OSError, KeyError, TypeError, ValueError,
+                        subprocess.SubprocessError) as error:
+                    failures[tag].append({"sample": sample + 1, "stage": "measurement", "error": str(error)})
+                    print(f"{tag} {sample + 1}/{args.samples}: {error}", file=sys.stderr, flush=True)
+                    continue
+                observations[tag].append(result)
+                print(f"{tag} {sample + 1}/{args.samples}: {result['ready_seconds']:.3f} с", flush=True)
+        for tag in tags:
+            rows = observations[tag]
+            context = {key: [row[key] for row in rows] for key in ("cold_hook_input_bytes", "warm_hook_input_bytes")}
+            releases[tag] = {**identities[tag], "preparation": preparation_results[tag],
+                             "verified": len(rows) == args.samples,
+                             "successes": len(rows), "failures": failures[tag], "hook_input_bytes": context,
+                             "results": release_statistics(rows) if rows else {}}
+    data = {
+        "schema": 1, "kind": "published-startup", "created_at": datetime.now(timezone.utc).isoformat(),
+        "baseline": tags[0], "target": target, "samples": args.samples,
+        "environment": {"os": platform.platform(), "python": platform.python_version()},
+        "cache": {"cold": "empty fstack runtime cache for every sample", "warm": "same cache, new chat",
+                  "os": "retained"},
+        "transport": "GitHub Releases HTTPS", "response_provider": "local stub, no model calls",
+        "releases": releases,
+    }
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if not all(entry["verified"] for entry in releases.values()):
+        raise SystemExit(1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Сборка и проверяемые замеры координатора fstack без запуска моделей")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -278,10 +431,20 @@ def main() -> None:
     runner.add_argument("--target", help="Cargo target для сборки, по умолчанию текущая платформа")
     runner.add_argument("--output", type=Path, required=True)
     runner.add_argument("--samples", type=int, default=11)
+    published = sub.add_parser("release", help="сравнить два опубликованных пакета в Codex CLI")
+    published.add_argument("tags", nargs=2, metavar="TAG")
+    published.add_argument("--codex", required=True, help="путь к исполняемому файлу Codex")
+    published.add_argument("--output", type=Path, required=True)
+    published.add_argument("--samples", type=int, default=20)
     reporter = sub.add_parser("report")
     reporter.add_argument("input", type=Path)
     args = parser.parse_args()
-    if args.command == "run":
+    if args.command == "release":
+        if (args.samples < 5 or len(set(args.tags)) != 2
+                or any(not re.fullmatch(r"v\d+\.\d+\.\d+", tag) for tag in args.tags)):
+            parser.error("укажите два разных тега выпуска и не менее пяти замеров")
+        measure_releases(args)
+    elif args.command == "run":
         if args.samples < 5:
             parser.error("Нужно не менее пяти замеров")
         run(args)

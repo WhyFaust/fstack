@@ -3,14 +3,14 @@ name: python
 description: "Помогает писать и проверять Python-код с учётом типов, зависимостей, asyncio и изоляции автотестов."
 disable-model-invocation: true
 metadata:
-  version: "2.2.0"
+  version: "2.2.1"
 ---
 
 # Python
 
 [Каталог · Реализация](../../docs/skills.md#реализация)
 
-Цитата не включает навык. Вне faust-mode применяй только явно вызванные навыки.
+Цитата не включает навык.
 
 Сверь правила проекта, [$fstack:no-comments](../no-comments/SKILL.md) и [$fstack:verify](../verify/SKILL.md).
 

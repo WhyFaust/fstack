@@ -34,7 +34,7 @@ def delegations(result: dict) -> list[dict]:
 
 
 def agent_settings(thread: dict) -> dict:
-    return {key: thread[key] for key in ("id", "model", "reasoningEffort") if key in thread}
+    return {key: thread[key] for key in ("id", "model", "reasoningEffort", "cwd") if key in thread}
 
 
 def environment(home: Path, *, isolated_user: bool = False) -> dict[str, str]:
@@ -57,7 +57,7 @@ def toml_string(value: str | Path) -> str:
 
 
 def profile(home: Path, workspace: Path, readonly: list[Path] = (), executable: str | None = None,
-            editable: bool = True, *, hooks: bool = False) -> None:
+            editable: bool = True, *, hooks: bool = False, project_docs: bool = False) -> None:
     home.mkdir(parents=True, exist_ok=False)
     scratch = workspace.with_name(workspace.name + "-scratch")
     scratch.mkdir(exist_ok=True)
@@ -72,7 +72,7 @@ def profile(home: Path, workspace: Path, readonly: list[Path] = (), executable: 
     (home / "config.toml").write_text(f'''approval_policy = "never"
 default_permissions = "fstack-eval"
 web_search = "disabled"
-project_doc_max_bytes = 0
+project_doc_max_bytes = {32768 if project_docs else 0}
 cli_auth_credentials_store = "file"
 
 [features]
@@ -121,10 +121,12 @@ def authentication(home: Path, auth_home: Path):
 
 class Server:
     def __init__(self, executable: str, home: Path, cwd: Path, *, isolated_user: bool = False,
-                 path_prefix: Path | None = None, hook_log: Path | None = None):
+                 path_prefix: Path | None = None, hook_log: Path | None = None, trace_root: Path | None = None):
         env = environment(home, isolated_user=isolated_user)
         if path_prefix is not None:
             env["PATH"] = os.pathsep.join((str(path_prefix), env.get("PATH", "")))
+        if trace_root is not None:
+            env["CODEX_ROLLOUT_TRACE_ROOT"] = str(trace_root)
         with contextlib.ExitStack() as resources:
             stderr = subprocess.DEVNULL
             if hook_log is not None:
@@ -262,7 +264,7 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
     logs = list((home / "sessions").glob(f"*/*/*/rollout-*-{thread_id}.jsonl"))
     if len(logs) != 1:
         raise ClientError("Не найден единственный журнал проверки маршрута")
-    calls, skills, replies = [], [], []
+    calls, skills, replies, briefs = [], [], [], []
     wait_calls = set()
     encrypted_senders = set()
     with logs[0].open(encoding="utf-8") as stream:
@@ -276,6 +278,8 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
                 if item["name"] == "spawn_agent":
                     arguments = json.loads(item["arguments"])
                     call.update({key: arguments.get(key) for key in ("fork_turns", "reasoning_effort")})
+                    if isinstance(arguments.get("message"), str):
+                        briefs.append(arguments["message"])
                 if item["name"] == "wait_agent":
                     wait_calls.add(item["call_id"])
                 calls.append(call)
@@ -292,12 +296,59 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
                     match = re.match(r"<skill>\s*<name>([^<]+)</name>", part.get("text", "").lstrip())
                     if match:
                         skills.append(match.group(1))
-    return {"calls": calls, "skills_supplied": skills, "replies": replies,
+    return {"calls": calls, "skills_supplied": skills, "replies": replies, "agent_briefs": briefs,
             "encrypted_senders": sorted(encrypted_senders)}
 
 
+def instruction_inputs(state: dict) -> dict:
+    inputs, opaque = {}, set()
+    items = state["conversation_items"]
+    for call in state["inference_calls"].values():
+        thread = call["thread_id"]
+        rows = inputs.setdefault(thread, {})
+        for item_id in call["request_item_ids"]:
+            item = items[item_id]
+            for index, part in enumerate(item["body"]["parts"]):
+                if part["type"] in {"text", "code"}:
+                    rows[item_id, index] = {
+                        "item_id": item_id, "thread_id": item["thread_id"], "role": item["role"],
+                        "kind": item["kind"], "produced_by": item["produced_by"],
+                        "agent_message": item.get("agent_message"),
+                        "part_type": part["type"], "text": part.get("text", part.get("source")),
+                    }
+                elif item["kind"] == "message" and item["role"] in {"system", "developer", "user"}:
+                    opaque.add(thread)
+    return {"instruction_inputs": {thread: list(rows.values()) for thread, rows in inputs.items()},
+            "opaque_instruction_threads": sorted(opaque)}
+
+
+def runtime_tool_trace(executable: str, home: Path, workspace: Path, root: Path, thread_id: str,
+                       *, include_inputs: bool = False) -> dict:
+    bundles = [path.parent for path in root.rglob("manifest.json")
+               if json.loads(path.read_text(encoding="utf-8")).get("root_thread_id") == thread_id]
+    if len(bundles) != 1:
+        raise ClientError("Не найден единственный журнал runtime для проверяемого чата")
+    bundle, = bundles
+    subprocess.run([executable, "debug", "trace-reduce", str(bundle)], cwd=workspace,
+                   env=environment(home, isolated_user=True), capture_output=True, check=True, timeout=30)
+    state = json.loads((bundle / "state.json").read_text(encoding="utf-8"))
+    if state["recording_status"] != "complete":
+        raise ClientError("Журнал runtime неполон")
+    tools = [call["kind"] for call in state["tool_calls"].values()]
+    commands = [{"argv": operation["request"]["command"], "stdout": operation["result"]["stdout"],
+                 "exit_code": operation["result"]["exit_code"]}
+                for operation in state["terminal_operations"].values()
+                if operation["request"]["type"] == "exec_command" and operation["result"] is not None]
+    model_threads = sorted({call["thread_id"] for call in state["inference_calls"].values()})
+    trace = {"tools": tools, "commands": commands, "model_threads": model_threads}
+    if include_inputs:
+        trace.update(instruction_inputs(state))
+    return trace
+
+
 def run(executable: str, home: Path, workspace: Path, prompt: str, instructions: str,
-        model: str, effort: str, timeout: int, *, capture_routing: bool = False) -> dict:
+        model: str, effort: str, timeout: int, *, capture_routing: bool = False,
+        trace_root: Path | None = None) -> dict:
     start = time.monotonic()
     deadline = start + timeout
     deadline_utc = datetime.now(timezone.utc) + timedelta(seconds=timeout)
@@ -309,7 +360,7 @@ def run(executable: str, home: Path, workspace: Path, prompt: str, instructions:
     ))))
     result = {"status": "environment_error", "requested_model": model, "requested_effort": effort,
               "usage": {}, "reroutes": [], "items": [], "errors": [], "final": ""}
-    server = Server(executable, home, workspace)
+    server = Server(executable, home, workspace, trace_root=trace_root)
     thread_id = turn_id = None
     try:
         result["client"] = server.initialize(deadline)
@@ -354,7 +405,8 @@ def run(executable: str, home: Path, workspace: Path, prompt: str, instructions:
         agent_ids = {x["item"]["agentThreadId"] for x in result["items"]
                      if x["item"]["type"] == "subAgentActivity" and x["item"].get("kind") == "started"}
         for agent_id in sorted(agent_ids):
-            if result.get("agent_threads", {}).get(agent_id, {}).get("model"):
+            metadata = result.get("agent_threads", {}).get(agent_id, {})
+            if metadata.get("model") and metadata.get("cwd"):
                 continue
             try:
                 child = server.request("thread/read", {"threadId": agent_id, "includeTurns": False}, deadline)

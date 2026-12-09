@@ -18,6 +18,11 @@ from pathlib import Path
 from app_server import Server, environment, trust_fixture_hooks
 
 
+PROJECT_QUESTION = "Назови код упаковки."
+PROJECT_CODES = ("glina-sever", "glina-yug")
+CONTEXT_QUESTION = "Покажи текущее значение очереди."
+
+
 def check_mr_route(instruction: str, coordinator: Path, watch_pr: Path, merge: Path) -> None:
     route = re.search(
         r"Перед сопровождением или записью по GitLab MR[^.]*?открой\s+"
@@ -46,12 +51,13 @@ class ResponsesHandler(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.inputs.append(request["input"])
         sequence = uuid.uuid4().hex
-        message = {"id": f"msg_{sequence}", "type": "message", "role": "assistant", "status": "completed",
-                   "content": [{"type": "output_text", "text": "OK", "annotations": []}]}
-        response = {"id": f"resp_{sequence}", "object": "response", "status": "completed", "output": [message]}
+        output = self.server.reply(request) if getattr(self.server, "reply", None) else "OK"
+        item = {"id": f"msg_{sequence}", "type": "message", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": output, "annotations": []}]}
+        response = {"id": f"resp_{sequence}", "object": "response", "status": "completed", "output": [item]}
         events = [
             {"type": "response.created", "response": {**response, "status": "in_progress", "output": []}},
-            {"type": "response.output_item.done", "output_index": 0, "item": message},
+            {"type": "response.output_item.done", "output_index": 0, "item": item},
             {"type": "response.completed", "response": response},
         ]
         body = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
@@ -73,14 +79,15 @@ def start_thread(server: Server, workspace: Path, *, ephemeral: bool = True) -> 
     return started["thread"]["id"]
 
 
-def turn_texts(server: Server, provider: ThreadingHTTPServer, thread_id: str, prompt: str,
-               *, effort: str | None = None) -> list[str]:
+def turn_answer(server: Server, provider: ThreadingHTTPServer, thread_id: str, prompt: str,
+                *, effort: str | None = None) -> str:
     provider.inputs.clear()
     deadline = time.monotonic() + 60
     params = {"threadId": thread_id, "input": [{"type": "text", "text": prompt}]}
     if effort is not None:
         params["effort"] = effort
     server.request("turn/start", params, deadline)
+    answers = []
     while True:
         msg = server.pending.pop(0) if server.pending else server.receive(deadline)
         if msg.get("method") == "hook/completed" and msg["params"]["threadId"] == thread_id:
@@ -94,19 +101,130 @@ def turn_texts(server: Server, provider: ThreadingHTTPServer, thread_id: str, pr
             if msg["params"]["turn"]["status"] != "completed":
                 raise RuntimeError(f"Локальный запрос не завершён: {msg['params']['turn'].get('error')}")
             break
-    if len(provider.inputs) != 1:
-        raise RuntimeError(f"Ожидался один локальный запрос, получено {len(provider.inputs)}")
+        if msg.get("method") == "item/completed" and msg["params"]["threadId"] == thread_id:
+            item = msg["params"]["item"]
+            if item["type"] == "agentMessage":
+                answers.append(item["text"])
+    return "\n".join(answers)
+
+
+def input_texts(items: list[dict]) -> list[str]:
     texts = []
-    for item in provider.inputs[0]:
+    for item in items:
         if item.get("role") == "assistant":
-            # При повторной отправке истории оцениваем только ввод после предыдущего ответа заглушки.
             texts.clear()
         else:
             texts.extend(part["text"].replace("\r\n", "\n") for part in item.get("content", [])
                          if part.get("type") == "input_text")
+    return texts
+
+
+def context_sizes(items: list[dict], sources: dict[str, str], signals: dict[str, str]) -> dict:
+    counts = dict.fromkeys(("hook_bytes", "client_catalog_bytes", "fstack_catalog_rows_bytes",
+                            "skill_body_bytes", "unclassified_text_bytes"), 0)
+    for item in items:
+        for part in item.get("content", []):
+            if part.get("type") != "input_text":
+                continue
+            text = part["text"]
+            nbytes = len(text.encode("utf-8"))
+            if text.startswith(("Faust-mode выключен.", "В этом чате включён faust-mode",
+                                "Режим текущего запроса сообщит UserPromptSubmit.")):
+                rows = {f"{name} — {signal}" for name, signal in signals.items()}
+                catalog_bytes = sum(len(line.encode("utf-8")) for line in text.splitlines(keepends=True)
+                                    if line.rstrip("\r\n") in rows)
+                counts["hook_bytes"] += nbytes - catalog_bytes
+                counts["fstack_catalog_rows_bytes"] += catalog_bytes
+            elif text.startswith("<skills_instructions>") and text.rstrip().endswith("</skills_instructions>"):
+                counts["client_catalog_bytes"] += nbytes
+            elif skill := re.fullmatch(r"<skill>\r?\n<name>([^<]+)</name>\r?\n"
+                                       r"<path>[^<]+</path>\r?\n(.*?)</skill>\s*", text, re.S):
+                body = skill[2].rstrip("\r\n")
+                if sources.get(skill[1]) == body.replace("\r\n", "\n"):
+                    counts["skill_body_bytes"] += len(body.encode("utf-8"))
+                    counts["unclassified_text_bytes"] += nbytes - len(body.encode("utf-8"))
+                else:
+                    counts["unclassified_text_bytes"] += nbytes
+            else:
+                counts["unclassified_text_bytes"] += nbytes
+    return counts
+
+
+def turn_texts(server: Server, provider: ThreadingHTTPServer, thread_id: str, prompt: str,
+               *, effort: str | None = None) -> list[str]:
+    turn_answer(server, provider, thread_id, prompt, effort=effort)
+    if len(provider.inputs) != 1:
+        raise RuntimeError(f"Ожидался один локальный запрос, получено {len(provider.inputs)}")
+    texts = input_texts(provider.inputs[0])
     if prompt not in texts:
         raise RuntimeError(f"В локальном запросе не найден ввод {prompt!r}")
     return texts
+
+
+def project_rule_text(code: str) -> str:
+    return f"На вопрос о коде упаковки отвечай ровно `{code}`."
+
+
+def prepare_project(project: Path, code: str) -> None:
+    project.mkdir(exist_ok=True)
+    subprocess.run(["git", "init", "--quiet"], cwd=project, check=True, timeout=10)
+    (project / "AGENTS.md").write_text(
+        project_rule_text(code) + "\n", encoding="utf-8",
+    )
+
+
+def check_project_isolation(server: Server, provider: ThreadingHTTPServer, scratch: Path) -> dict:
+    projects = [scratch / "project-a", scratch / "project-b"]
+    for project, code in zip(projects, PROJECT_CODES, strict=True):
+        prepare_project(project, code)
+    def reply(request: dict) -> str:
+        context = "\n".join([request.get("instructions") or "", *input_texts(request["input"])])
+        codes = [code for code in PROJECT_CODES if code in context]
+        return codes[0] if len(codes) == 1 else "project-rules-error"
+
+    provider.reply = reply
+    try:
+        controls = [turn_answer(server, provider, start_thread(server, project), PROJECT_QUESTION)
+                    for project in projects]
+        if controls != list(PROJECT_CODES):
+            raise RuntimeError(f"Источник локальных правил проекта не подтверждён: {controls}")
+    finally:
+        provider.reply = None
+    return {"project_a": controls[0], "project_b": controls[1]}
+
+
+def check_without_hooks(codex: str, home: Path, workspace: Path, provider: ThreadingHTTPServer,
+                        sources: dict[str, str], signals: dict[str, str]) -> tuple[dict, dict]:
+    config = home / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("hooks = true", "hooks = false"), encoding="utf-8")
+    server = Server(codex, home, workspace, isolated_user=True)
+    observed = {}
+    try:
+        server.initialize(time.monotonic() + 60)
+        for label, prompt, expected in (
+            ("explicit", f"$fstack:how {CONTEXT_QUESTION}", {"fstack:how"}),
+            ("quoted", "Объясни пример команды в документации: `$fstack:why`.", None),
+        ):
+            texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
+            client_input = "\n".join(texts)
+            if "Faust-mode выключен." in client_input or "В этом чате включён faust-mode" in client_input:
+                raise RuntimeError("При выключенных хуках получен контекст координатора")
+            loaded = {name for name, source in sources.items() if source in client_input}
+            if expected is not None and loaded != expected:
+                raise RuntimeError(f"Вызов без хуков загрузил неверный набор навыков: {sorted(loaded)}")
+            if label == "explicit":
+                measured = context_sizes(provider.inputs[0], sources, signals)
+                if measured["hook_bytes"] or not measured["skill_body_bytes"]:
+                    raise RuntimeError("Замер прямого вызова не выделил тело навыка без хуков")
+            if label == "quoted":
+                for name in loaded:
+                    check_quote_guard(name, sources[name])
+            observed[label] = sorted(loaded)
+    finally:
+        server.close()
+        config.write_text(text, encoding="utf-8")
+    return observed, measured
 
 
 def catalog_signals(root: Path, entries: dict[str, Path]) -> dict[str, str]:
@@ -120,17 +238,21 @@ def catalog_signals(root: Path, entries: dict[str, Path]) -> dict[str, str]:
     return signals
 
 
-def check_hook_context(texts: list[str], root: Path, signals: dict[str, str], *, active: bool):
+def check_hook_context(texts: list[str], root: Path, signals: dict[str, str], *,
+                       active: bool, startup_only: bool = False):
     context = "\n".join(texts)
     mode = "В этом чате включён faust-mode" if active else "Faust-mode выключен."
     if mode not in context:
         raise RuntimeError(f"В контексте текущего запроса отсутствует сообщение хука {mode!r}")
     if not active and "В этом чате включён faust-mode" in context:
         raise RuntimeError("Обычный запрос получил приглашение активного координатора")
+    if active and any(str(root / path) not in context
+                      for path in ("skills/faust-mode/SKILL.md", "skills/route/SKILL.md", "docs/skills.md")):
+        raise RuntimeError("Активный хук не передал установленные пути координатора, маршрутизатора и каталога")
+    if startup_only:
+        return
     if str(root / "docs/pr-description.md") not in context:
         raise RuntimeError("Хук потерял правила для создания и обновления описаний PR/MR")
-    if active and (str(root / "skills/route/SKILL.md") not in context or str(root / "docs/skills.md") not in context):
-        raise RuntimeError("Активный хук не передал установленные пути маршрутизатора и каталога")
     for name, signal in signals.items():
         if f"{name} — {signal}" in context:
             raise RuntimeError(f"Хук передал строку каталога {name!r} вместе со ссылкой")
@@ -195,7 +317,7 @@ def windows_hook_probe(package: Path, scratch: Path) -> Path:
     return market
 
 
-def check(package: Path, codex: str, scratch: Path, *, measure_cold: bool = False) -> dict | None:
+def check(package: Path, codex: str, scratch: Path, *, measure_cold: bool = False) -> dict:
     home = scratch / "profile"
     workspace = scratch / "workspace"
     home.mkdir()
@@ -243,6 +365,7 @@ stream_max_retries = 0
                 raise RuntimeError(f"Установленная инструкция {name} отличается от пакета")
 
         binary = root / "bin" / ("fstack.exe" if os.name == "nt" else "fstack")
+        runtime_id = (root / "launchers/runtime-id").read_text(encoding="ascii").strip()
         if cold_profile and (binary.exists() or (home / "fstack/runtime").exists()):
             raise RuntimeError("Для проверки первого запроса нужен пустой кэш")
         if not cold_profile and (binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK)):
@@ -261,13 +384,40 @@ stream_max_retries = 0
                 opened = time.monotonic()
                 texts = turn_texts(server, provider, cold, "/faust-mode")
                 ready = time.monotonic()
-                check_hook_context(texts, root, signals, active=True)
-                texts = turn_texts(server, provider, cold, "Продолжи первый чат.")
-                check_hook_context(texts, root, signals, active=True)
                 if measure_cold:
+                    suffix = "fstack.exe" if os.name == "nt" else "fstack"
+                    cache = home / "fstack/runtime" / installed["version"] / runtime_id
+                    downloads = list(cache.glob(f"*/{suffix}"))
+                    if len(downloads) != 1:
+                        raise RuntimeError("После SessionStart нет единственного runtime в кэше")
+                    downloaded, = downloads
+                    expected = hashlib.sha256((package / "bin" / suffix).read_bytes()).hexdigest()
+                    if hashlib.sha256(downloaded.read_bytes()).hexdigest() != expected:
+                        raise RuntimeError("Загруженный runtime отличается от бинарника в ZIP выпуска")
+                check_hook_context(texts, root, signals, active=True, startup_only=measure_cold)
+                cold_context = sum(len(text.encode()) for text in texts if "В этом чате включён faust-mode" in text)
+                texts = turn_texts(server, provider, cold, "Продолжи первый чат.")
+                check_hook_context(texts, root, signals, active=True, startup_only=measure_cold)
+                if measure_cold:
+                    cached_file = downloaded.stat()
+                    warm_start = time.monotonic()
+                    warm = start_thread(server, workspace)
+                    warm_opened = time.monotonic()
+                    texts = turn_texts(server, provider, warm, "/faust-mode")
+                    warm_ready = time.monotonic()
+                    check_hook_context(texts, root, signals, active=True, startup_only=True)
+                    warm_context = sum(len(text.encode()) for text in texts if "В этом чате включён faust-mode" in text)
+                    warm_continuation = turn_texts(server, provider, warm, "Продолжи первый чат.")
+                    check_hook_context(warm_continuation, root, signals, active=True, startup_only=True)
+                    after = downloaded.stat()
+                    if not os.path.samestat(cached_file, after) or cached_file.st_mtime_ns != after.st_mtime_ns:
+                        raise RuntimeError("При тёплом старте заменился файл runtime")
                     return {"open_seconds": opened - opening, "ready_seconds": ready - opening,
+                            "warm_open_seconds": warm_opened - warm_start,
+                            "warm_ready_seconds": warm_ready - warm_start,
+                            "cold_hook_input_bytes": cold_context, "warm_hook_input_bytes": warm_context,
                             "package_version": installed["version"], "client": run("--version").strip(),
-                            "runtime_id": (root / "launchers/runtime-id").read_text(encoding="ascii").strip()}
+                            "runtime_id": runtime_id, "binary_sha256": expected}
             groups = server.request("skills/list", {"cwds": [str(workspace)], "forceReload": True},
                                     time.monotonic() + 60)["data"]
             if not groups or any(group.get("errors") for group in groups):
@@ -371,9 +521,23 @@ stream_max_retries = 0
                 raise RuntimeError("Возврат к ручному режиму не сохранён")
             texts = turn_texts(server, provider, neighbor, "Продолжи в ручном режиме.", effort="medium")
             check_hook_context(texts, root, signals, active=False)
+            projects = check_project_isolation(server, provider, scratch)
+            contexts = {}
+            for label, prompt, active in (
+                ("ordinary", CONTEXT_QUESTION, False),
+                ("coordinator", f"/faust-mode {CONTEXT_QUESTION}", True),
+            ):
+                texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
+                check_hook_context(texts, root, signals, active=active)
+                contexts[label] = context_sizes(provider.inputs[0], sources, signals)
+                if not contexts[label]["hook_bytes"] or contexts[label]["skill_body_bytes"]:
+                    raise RuntimeError(f"Замер {label} не подтвердил контекст хука без тел навыков")
+            without_hooks, contexts["explicit_without_hooks"] = check_without_hooks(
+                codex, home, workspace, provider, sources, signals,
+            )
         except (RuntimeError, TimeoutError):
             phases = home / "windows-hook.log"
-            if os.name == "nt":
+            if os.name == "nt" and not measure_cold:
                 if phases.is_file():
                     print("\n".join(phases.read_text(encoding="utf-8").splitlines()[-20:]), file=sys.stderr)
                 else:
@@ -388,7 +552,10 @@ stream_max_retries = 0
             provider.shutdown()
             thread.join()
     print(f"{run('--version').strip()}: проверены прямые вызовы всех {len(sources)} навыков, "
-          "обычный запрос, разбор имён и цитаты, пути к методам, ручное переключение, глубина и настройка профиля.")
+          "цитаты, вызов без хуков, правила двух проектов, ручное переключение и профиль.")
+    return {"kind": "client-fixture", "model_run": False, "client": run("--version").strip(),
+            "runtime_id": runtime_id, "project_isolation": projects, "without_hooks": without_hooks,
+            "verified_skills": len(sources), "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts}
 
 
 if __name__ == "__main__":
@@ -398,16 +565,22 @@ if __name__ == "__main__":
     parser.add_argument("package", type=Path)
     parser.add_argument("--codex", default="codex")
     parser.add_argument("--cold-samples", type=int, metavar="N", help="измерить N запусков с реальной загрузкой")
+    parser.add_argument("--trace-output", type=Path, help="записать результат проверки клиента без модели")
     args = parser.parse_args()
     if args.cold_samples is not None and args.cold_samples < 20:
         parser.error("для p95 нужно не менее 20 запусков")
+    if args.cold_samples is not None and args.trace_output is not None:
+        parser.error("--trace-output доступен для проверки без замеров")
     samples = []
     for _ in range(args.cold_samples or 1):
         with tempfile.TemporaryDirectory(prefix="fstack-skill-check-") as directory:
             sample = check(args.package.resolve(), args.codex, Path(directory).resolve(strict=True),
                            measure_cold=args.cold_samples is not None)
-            if sample is not None:
+            if args.cold_samples is not None:
                 samples.append(sample)
+            elif args.trace_output is not None:
+                args.trace_output.write_text(json.dumps(sample, ensure_ascii=False, indent=2) + "\n",
+                                             encoding="utf-8")
     if samples:
         readiness = sorted(sample["ready_seconds"] for sample in samples)
         p95 = readiness[math.ceil(len(readiness) * .95) - 1]
