@@ -3,7 +3,7 @@ name: python
 description: "Выбирает решение для Python по версиям, типам, владению ресурсами и поведению автотестов при отказе."
 disable-model-invocation: true
 metadata:
-  version: "2.2.4"
+  version: "2.2.5"
 ---
 
 # Python

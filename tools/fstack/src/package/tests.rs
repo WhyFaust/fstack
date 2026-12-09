@@ -451,10 +451,10 @@ fn complete_package_accepts_minimal_skills_with_explicit_invocation() {
     let temp = tempfile::tempdir().unwrap();
     let package = temp.path().join("package");
     copy_tree(&root(), &package);
-    let folder = package.join("skills/no-comments");
+    let folder = package.join("skills/simplify");
     let skill = folder.join("SKILL.md");
     let ui = folder.join("agents/openai.yaml");
-    let header = "---\nname: no-comments\ndescription: Проверяет код.\n";
+    let header = "---\nname: simplify\ndescription: Проверяет код.\n";
     let body = "---\n\nПроверь код.\n";
     let policy = "policy:\n  allow_implicit_invocation: false\n";
 
@@ -657,13 +657,13 @@ fn case_variants_cannot_skip_validation() {
     let temp = tempfile::tempdir().unwrap();
     let package = temp.path().join("package");
     copy_tree(&root(), &package);
-    let skill = package.join("skills/no-comments/SKILL.md");
+    let skill = package.join("skills/simplify/SKILL.md");
     let original = read(&skill).unwrap();
     let interim = skill.with_file_name("renaming.tmp");
     fs::rename(&skill, &interim).unwrap();
     let lower = skill.with_file_name("skill.md");
     fs::rename(interim, &lower).unwrap();
-    fs::write(&lower, original.replace("name: no-comments", "name: 123")).unwrap();
+    fs::write(&lower, original.replace("name: simplify", "name: 123")).unwrap();
     assert!(check(&package).is_err());
     fs::write(&lower, original).unwrap();
     check(&package).unwrap();

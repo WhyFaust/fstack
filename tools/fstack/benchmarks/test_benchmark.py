@@ -3,7 +3,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import tempfile
 import subprocess
 import sys
@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from benchmark import (BUILD_EVIDENCE, RELEASE_TIMES, HookRunner, catalog_signals, expect_context, fingerprint,
+from benchmark import (BUILD_EVIDENCE, RELEASE_TIMES, HookRunner, expect_context, fingerprint,
                        measure, measure_releases, read_result, summary, validate_result)
 
 
@@ -22,8 +22,6 @@ def active_response(root: Path) -> dict:
         str(root / "skills/faust-mode/SKILL.md"),
         str(root / "skills/route/SKILL.md"),
         str(root / "docs/skills.md"),
-        "faust-mode — Координировать работу",
-        "route — Выбрать метод",
     ])
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}
 
@@ -187,55 +185,37 @@ class BenchmarkTests(unittest.TestCase):
             moved = path.rename(root / "moved.txt")
             self.assertNotEqual(original, fingerprint([moved], root))
 
-    def test_catalog_covers_installed_methods_and_omits_translation_links(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name in ("faust-mode", "route"):
-                path = root / "skills" / name / "SKILL.md"
-                path.parent.mkdir(parents=True)
-                path.write_text("method", encoding="utf-8")
-            catalog = root / "docs/skills.md"
-            catalog.parent.mkdir()
-            rows = [
-                "| [faust-mode](../skills/faust-mode/SKILL.md) | Координировать работу |",
-                "| [route](../skills/route/SKILL.md) | Выбрать метод, [EN](../skills/route/SKILL.en.md) |",
-            ]
-            catalog.write_text("\n".join(rows), encoding="utf-8")
-            self.assertEqual({"faust-mode": "Координировать работу", "route": "Выбрать метод"}, catalog_signals(root))
-            for invalid in ([rows[0]], [*rows, rows[0]], [rows[0], rows[1].replace("Выбрать метод, ", "")]):
-                with self.subTest(rows=invalid), self.assertRaises(ValueError):
-                    catalog.write_text("\n".join(invalid), encoding="utf-8")
-                    catalog_signals(root)
-
-    def test_context_verifies_activation_and_omits_repeated_index(self):
+    def test_context_records_verified_response_and_byte_count(self):
         root = Path("package").resolve()
-        signals = {"faust-mode": "Координировать работу", "route": "Выбрать метод"}
-        response = active_response(root)
-        observation = expect_context(response, signals, root, active=True, index=True)
-        self.assertEqual(2, observation["index_entries"])
-        self.assertEqual(len(response["hookSpecificOutput"]["additionalContext"].encode()), observation["context_bytes"])
+        value = active_response(root)
+        observation = expect_context(value, root, active=True)
+        self.assertEqual(0, observation["index_entries"])
+        self.assertEqual(len(value["hookSpecificOutput"]["additionalContext"].encode()), observation["context_bytes"])
         self.assertEqual(64, len(observation["response_sha256"]))
-        continuation = deepcopy(response)
-        continuation["hookSpecificOutput"]["additionalContext"] = "\n".join(
-            response["hookSpecificOutput"]["additionalContext"].splitlines()[:-2])
-        self.assertEqual(0, expect_context(continuation, signals, root, active=True, index=False)["index_entries"])
-        inactive = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "Faust-mode выключен."}}
-        self.assertEqual(0, expect_context(inactive, signals, root, active=False, index=False)["index_entries"])
+
+    def test_windows_canonical_paths_identify_the_same_package(self):
+        for path, extended in ((r"C:\package", r"\\?\C:\package"),
+                               (r"\\host\share\package", r"\\?\UNC\host\share\package")):
+            with self.subTest(path=path):
+                root = PureWindowsPath(path)
+                value = active_response(PureWindowsPath(extended))
+                expect_context(value, root, active=True)
+                context = value["hookSpecificOutput"]
+                context["additionalContext"] = context["additionalContext"].replace(
+                    "skills.md", "skills.md.backup",
+                )
+                with self.assertRaises(ValueError):
+                    expect_context(value, root, active=True)
 
     def test_fast_wrong_or_partial_context_is_rejected(self):
         root = Path("package").resolve()
-        signals = {"faust-mode": "Координировать работу", "route": "Выбрать метод"}
         response = active_response(root)
         context = response["hookSpecificOutput"]["additionalContext"]
         invalid_contexts = [
             "", context.replace("до команды /faust-mode-off", "на этот запрос"),
             context.replace(str(root / "docs/skills.md"), "unknown"),
             context.replace(str(root / "docs/skills.md"), str(root / "docs/skills.md.backup")),
-            context.replace("route — Выбрать метод", ""),
             context + "\nroute — Выбрать метод",
-            context.replace("route — Выбрать метод", "route — Другое описание"),
-            context.replace("faust-mode — Координировать работу\nroute — Выбрать метод",
-                            "route — Выбрать метод\nfaust-mode — Координировать работу"),
         ]
         invalid_responses = [
             {}, [], {**response, "systemMessage": "message"},
@@ -245,10 +225,11 @@ class BenchmarkTests(unittest.TestCase):
         ]
         for value in invalid_responses:
             with self.subTest(response=value), self.assertRaises(ValueError):
-                expect_context(value, signals, root, active=True, index=True)
-        for active in (False, True):
-            with self.subTest(unexpected_index=active), self.assertRaises(ValueError):
-                expect_context(response, signals, root, active=active, index=False)
+                expect_context(value, root, active=True)
+        for inactive in (context, "Faust-mode выключен.\nroute — Выбрать метод"):
+            with self.subTest(inactive=inactive), self.assertRaises(ValueError):
+                expect_context({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                       "additionalContext": inactive}}, root, active=False)
 
     def test_hook_process_uses_isolated_profile_and_official_entrypoint(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -258,8 +239,8 @@ class BenchmarkTests(unittest.TestCase):
             }).encode())
             with patch.dict(os.environ, {"CODEX_HOME": "/live-profile", "FSTACK_FAULT": "1", "API_TOKEN": "secret"}), \
                     patch("benchmark.subprocess.run", return_value=completed) as run:
-                runner = HookRunner(root, root / "fstack", root / "package", {"route": "Выбрать метод"})
-                runner.invoke("Проверь модуль.", "turn-1", active=False, index=False)
+                runner = HookRunner(root, root / "fstack", root / "package")
+                runner.invoke("Проверь модуль.", "turn-1", active=False)
             command = run.call_args.args[0]
             options = run.call_args.kwargs
             self.assertEqual([str(root / "fstack"), "--package", str(root / "package"), "hook", "UserPromptSubmit"], command)
