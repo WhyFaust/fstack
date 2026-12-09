@@ -96,6 +96,7 @@ class EvaluationTests(unittest.TestCase):
     def test_judge_preserves_interruption_and_refuses_changed_artifacts(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
             root = Path(directory)
+            stack.enter_context(patch.dict(evaluate.os.environ, {"XDG_CACHE_HOME": str(root / "cache")}))
             plan = {"cases": ["one"], "repetitions": 1, "seed": 17, "artifacts_only": True,
                     "variants": [{"id": "baseline"}, {"id": "candidate"}]}
             args = SimpleNamespace(plan=root / "plan.json", bank=root / "bank.json", repo=root,
@@ -112,7 +113,6 @@ class EvaluationTests(unittest.TestCase):
                     "patch_sha256": corpus.digest(""), "artifact_sha256": corpus.digest(corpus.snapshot(target / "artifact"))})
             for target, name, options in [
                 (evaluate, "check_plan", {}), (evaluate, "report", {}),
-                (Path, "home", {"return_value": root}),
                 (evaluate, "calibration_ready", {"return_value": True}),
                 (evaluate.subprocess, "check_output", {"return_value": "fixture"}),
                 (corpus, "cases", {"return_value": [{"id": "one", "prompt": "Task", "criteria": ["Correct"]}]}),
@@ -199,13 +199,13 @@ class DispatchContractTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
             root = Path(directory)
+            stack.enter_context(patch.dict(evaluate.os.environ, {"XDG_CACHE_HOME": str(root / "cache")}))
             args = SimpleNamespace(plan=root / "plan.json", bank=root / "bank.json", repo=root,
                                    codex="codex", auth_home=root, max_attempts=1)
             evaluate.write(args.plan, {"variants": [{"id": "candidate"}], "model": "model",
                                       "effort": "low", "timeout_seconds": 30})
             for target, name, options in [
                 (evaluate, "check_plan", {}), (evaluate, "report", {}),
-                (Path, "home", {"return_value": root}),
                 (evaluate, "schedule", {"return_value": [{"case": "cache", "repeat": 0, "variant": "candidate"}]}),
                 (evaluate, "isolation", {"return_value": {"passed": True}}),
                 (evaluate, "sandbox_prefix", {"return_value": []}),
