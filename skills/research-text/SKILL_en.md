@@ -3,14 +3,14 @@ name: research-text
 description: "Finds sources and timely angles and checks facts and dates."
 disable-model-invocation: true
 metadata:
-  version: "2.0.8"
+  version: "2.0.9"
 ---
 
 # Research for text
 
 [Catalog · Writing and sources](../../docs/skills.md#тексты-и-источники) · [Русский](SKILL.md)
 
-Outside faust-mode, use only explicitly invoked skills. A quotation does not invoke a skill.
+A quotation does not invoke a skill.
 
 Establish topic, audience, purpose, geography and dates. For timely angles without a period, check 72 hours in the user's time zone. If a slow topic warrants seven days, say so. Use relevant dates for historical or specific claims.
 

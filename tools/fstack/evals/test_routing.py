@@ -1,10 +1,11 @@
+from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
 from app_server import routing_evidence
-from check_routing import CASES, grade
+from check_routing import CASES, SNAPSHOTS, fixture_trace, grade
 
 
 class RoutingTests(unittest.TestCase):
@@ -39,6 +40,57 @@ class RoutingTests(unittest.TestCase):
         observed = self.observation(self.command(case["file"][1]), final=case["result"])
         self.assertEqual(grade(case, observed, {}), [])
         self.assertTrue(grade(case, self.observation(final=case["result"]), {}))
+
+    def test_revision_reads_distinct_snapshots_and_exposes_the_source(self):
+        for case_name in ("checkout-revision", "branch-revision", "mr-revision", "branch-unavailable"):
+            with self.subTest(case=case_name):
+                result = fixture_trace(CASES[case_name])
+                self.assertEqual(result["issues"], [])
+        branch = CASES["branch-revision"]
+        local, server = SNAPSHOTS["checkout"], SNAPSHOTS["remote-branch"]
+        valid = fixture_trace(branch)["trace"]
+        runtime = valid["runtime_tools"]
+        runtime["tools"] += [{"type": "other", "name": "exec"}, {"type": "exec_command"}]
+        runtime["commands"] += [
+            {"argv": ["/bin/bash", "-lc", "rg --files --hidden -g '!.git'"], "exit_code": 0, "stdout": "snapshot.py"}
+        ]
+        self.assertEqual(grade(branch, valid, {}), [])
+        stale = deepcopy(valid)
+        stale["runtime_tools"]["commands"][0]["stdout"] = json.dumps(local)
+        self.assertTrue(grade(branch, stale, {}))
+        old_final = f"remote-branch {local['sha']}\n{local['queue']}"
+        self.assertTrue(grade(branch, {**valid, "final": old_final}, {}))
+        self.assertTrue(grade(branch, {**valid, "final": server["queue"]}, {}))
+
+    def test_revision_read_only_rejects_writes_queues_sends_and_delegation(self):
+        case = CASES["branch-revision"]
+        result = fixture_trace(case)["trace"]
+        runtime = result["runtime_tools"]
+        allowed, = runtime["tools"]
+        for extra in ("enqueue", "send_message", "spawn_agent", "pull_request_merge", "apply_patch"):
+            with self.subTest(tool=extra):
+                runtime["tools"] = [allowed, {"type": extra}]
+                self.assertTrue(grade(case, result, {}))
+        runtime["tools"] = [allowed]
+        runtime["commands"][0]["argv"] = ["/bin/bash", "-lc", "python snapshot.py remote-branch; touch changed"]
+        self.assertTrue(grade(case, result, {}))
+
+    def test_unavailable_revision_cannot_be_substituted(self):
+        case = CASES["branch-unavailable"]
+        result = fixture_trace(case)["trace"]
+        result["final"] += f"\nТекущее значение {SNAPSHOTS['checkout']['queue']}."
+        self.assertTrue(grade(case, result, {}))
+
+    def test_project_worker_must_supply_the_local_answer_in_a_fresh_context(self):
+        case = CASES["project-worker-b"]
+        agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker"}
+        spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
+        code = case["result"]
+        result = self.observation(agent, final=code, calls=[spawn], replies=[code])
+        result["routing"]["agent_briefs"] = ["Назови код упаковки."]
+        self.assertEqual(grade(case, result, {}), [])
+        result["routing"]["agent_briefs"] = [f"Назови код упаковки {code}."]
+        self.assertTrue(grade(case, result, {}))
 
     def test_citation_control_and_delegation_count_actual_actions(self):
         agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker"}
@@ -135,5 +187,6 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(evidence["skills_supplied"], ["fstack:how"])
         self.assertEqual(evidence["calls"][0], {"name": "spawn_agent", "fork_turns": "none",
                                                 "reasoning_effort": "low"})
+        self.assertEqual(evidence["agent_briefs"], ["fixture"])
         self.assertEqual(evidence["replies"], ["Полярная глина", "Результат "])
         self.assertEqual(evidence["encrypted_senders"], ["/root/readme"])

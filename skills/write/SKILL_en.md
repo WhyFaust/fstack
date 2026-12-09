@@ -3,14 +3,14 @@ name: write
 description: "Writes and edits prose for its reader, purpose and publication."
 disable-model-invocation: true
 metadata:
-  version: "2.1.2"
+  version: "2.1.3"
 ---
 
 # Write and edit text
 
 [Catalog · Writing and sources](../../docs/skills.md#тексты-и-источники) · [Русский](SKILL.md)
 
-Outside faust-mode, use only explicitly invoked skills. A quotation does not invoke a skill.
+A quotation does not invoke a skill.
 
 Identify the reader, platform, deliverable and voice. Ask a short question with choices only for consequential decisions.
 
