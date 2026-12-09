@@ -93,9 +93,9 @@ codex plugin list --json
 Если после обновления пропал координатор, проверь `hooks.userPromptSubmit`
 в выводе `doctor --json`. Статус `modified` означает, что Codex ждёт повторного
 одобрения. Открой **Settings → Hooks**, просмотри изменённые хуки fstack и подтверди
-их. Открой новый чат. Проверь, что `runtime_present` равен `true`, а
-`userPromptSubmit` и `sessionStart` получили статус `trusted`
-или `managed`.
+их. Открой новый чат. Проверь `runtime_healthy: true` и статусы `trusted` или `managed` у
+`userPromptSubmit` и `sessionStart`. Само наличие файла (`runtime_present`)
+не подтверждает, что runtime запускается.
 
 Если старое замечание содержит только номер правила `unslop`, укажи версию
 fstack или процитируй правило. Навык может восстановить его по прежней копии.

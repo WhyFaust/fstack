@@ -3,39 +3,32 @@ name: glab
 description: "Работает с GitLab через glab, когда нужная операция недоступна через MCP."
 disable-model-invocation: true
 metadata:
-  version: "2.2.7"
+  version: "2.2.8"
 ---
 
 # GitLab через CLI
 
 [Каталог · Ревью и доставка](../../docs/skills.md#ревью-и-доставка)
 
-Цитата не включает навык.
-
-Если нужной операции GitLab MCP нет или повторные таймауты мешают работе,
-сверь текущее состояние, полномочия, хост, проект, IID и ревизию перед переходом
-к CLI. Отказ политики или прав исключает смену клиента или токена. При отказе
-Guardian [останови серию](../watch-pr/SKILL.md#остановить-серию-записей-при-отказе).
-Установленный синтаксис проверь через `glab <command> --help`.
+Цитата не включает навык. Переходи на CLI, если операции MCP нет или мешают повторные таймауты.
+Сначала сверь полномочия, хост, проект, IID, ревизию и текущее состояние. Ограничения прав или
+политики не обходи сменой клиента или токена; при отказе Guardian
+[останови серию](../watch-pr/SKILL.md#остановить-серию-записей-при-отказе). Синтаксис сверяй через
+`glab <command> --help`.
 
 ## Чтение и CI
 
-В `get_merge_request` передавай одно значение `include` за вызов. Для
-нескольких видов данных сделай отдельные чтения того же MR и SHA. Для
-снимка CI используй `ci get`, для retry — ID попытки, для списков API — `--paginate`.
-
-```bash
-glab mr view "$mr_iid"
-glab mr list --output json
-glab ci get --pipeline-id "$pipeline_id" --with-job-details
-glab api "projects/:id/jobs/$job_id/trace"
-```
+Для `get_merge_request` бери одно `include` за вызов, на одном MR и SHA. В CLI:
+`glab mr view "$mr_iid"`, `glab mr list --output json`,
+`glab ci get --pipeline-id "$pipeline_id" --with-job-details`; списки API — с `--paginate`. Лог:
+`glab api "projects/:id/jobs/$job_id/trace"`. Retry относится к ID попытки.
 
 ## Изменения
 
-В [полном цикле](../watch-pr/SKILL.md#полный-цикл-gitlab-mr) веди один MR
-и source branch. Перед записью `$description` выполни [проверку описания](../../docs/pr-description.md#проверить-перед-записью).
-При неизвестном исходе перечитай результат до повтора. `--push` нужен для ещё не опубликованной ветки.
+Веди один MR и source branch по
+[правилам сопровождения](../watch-pr/SKILL.md#полный-цикл-gitlab-mr). Проверь
+[описание](../../docs/pr-description.md#проверить-перед-записью); при неизвестном исходе перечитай
+площадку до повтора. `--push` нужен только для неопубликованной ветки.
 
 ```bash
 glab mr create --draft --push --title "$title" --description "$description"
@@ -44,18 +37,14 @@ glab mr note create "$mr_iid" --reply "$discussion_id" -m "$reply"
 glab mr note resolve "$mr_iid" "$discussion_id"
 ```
 
-- Сверив проект и право на запуск, создай отсутствующий MR pipeline через
-  `POST projects/$target_project_id/merge_requests/$mr_iid/pipelines`, запусти
-  обязательную ручную job через `POST projects/$job_project_id/jobs/$job_id/play`.
-  Подтверди ID запущенных pipeline и job.
-- Для назначения передай нужные `assignee_ids` или `reviewer_ids` через
-  `glab api --hostname "$gitlab_host" --input` в `PUT projects/$target_project_id/merge_requests/$mr_iid`.
-  Сохрани действующие назначения, сверь оба поля через GET.
+Проверь проект и полномочия до `POST projects/$target_project_id/merge_requests/$mr_iid/pipelines`
+или `POST projects/$job_project_id/jobs/$job_id/play`; подтверди ID. Назначения:
+`glab api --hostname "$gitlab_host" --input` для `PUT projects/$target_project_id/merge_requests/$mr_iid`; передай `assignee_ids` или
+`reviewer_ids`, сохрани действующие и сверь оба поля через GET.
 
 ## Текст в PowerShell
 
-Храни Markdown в UTF-8 с переводами строк. Читай файл буквально, чтобы
-обратные кавычки и `$()` не интерполировались оболочкой.
+Читай Markdown как UTF-8 без интерполяции обратных кавычек и `$()`:
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -67,17 +56,14 @@ glab api "projects/:id/issues/$issueIid/notes" -F "body=@$notePath"
 
 ## Проверить состояние на сервере
 
-Сверь source/target, ID, project и SHA pipeline, последние jobs и downstream.
-Для jobs бери project ID pipeline. Артефакт получи из
-`projects/$project_id/jobs/$job_id/artifacts` по SHA и ID попытки, проверь архив.
-Для merged results сверь обоих родителей синтетического merge-коммита. При смене target перечитай результат.
-
-Для разрешённых approve и merge передай полный `sha` после проверки готовности.
+Сверь source/target, ID, проект, SHA, jobs и downstream. Job и архив
+`projects/$project_id/jobs/$job_id/artifacts` ищи по проекту pipeline и нужной попытке. Для merged
+results сверь обоих родителей. Перед approve или merge передавай проверенный полный `sha`:
 
 ```bash
 glab api --hostname "$gitlab_host" --method POST \
   "projects/$target_project_id/merge_requests/$mr_iid/approve" --raw-field "sha=$source_sha"
 ```
 
-Между записями перечитай MR, approvals и CI. При смене SHA проверь новую
-ревизию, при merge train дождись интеграции.
+Между записями перечитай MR, approvals и CI. При смене SHA или target проверь новый снимок; в
+train дождись интеграции.
