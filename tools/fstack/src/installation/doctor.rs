@@ -72,13 +72,26 @@ fn target() -> Result<&'static str> {
 }
 
 fn probe_runtime(binary: &Path, package: &Path) -> Result<()> {
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = scratch.path().canonicalize().map_err(|e| e.to_string())?;
+    let cwd = root.join("workspace");
+    fs::create_dir(&cwd).map_err(|e| e.to_string())?;
+    let mut input = tempfile::tempfile_in(&root).map_err(|e| e.to_string())?;
+    serde_json::to_writer(
+        &mut input,
+        &json!({"hook_event_name": "UserPromptSubmit", "session_id": "doctor",
+                "turn_id": "probe", "cwd": cwd, "prompt": "Проверь запуск хука."}),
+    )
+    .map_err(|e| e.to_string())?;
+    input.rewind().map_err(|e| e.to_string())?;
     let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut child = Command::new(binary)
         .arg("--package")
         .arg(package)
         .args(["hook", "UserPromptSubmit"])
-        .current_dir(package)
-        .stdin(Stdio::null())
+        .current_dir(&cwd)
+        .env("CODEX_HOME", root.join("profile"))
+        .stdin(input)
         .stdout(output.try_clone().map_err(|e| e.to_string())?)
         .stderr(Stdio::null())
         .spawn()
@@ -88,10 +101,20 @@ fn probe_runtime(binary: &Path, package: &Path) -> Result<()> {
     output.rewind().map_err(|e| e.to_string())?;
     let mut response = Vec::new();
     output
-        .take(16)
+        .take(4096)
         .read_to_end(&mut response)
         .map_err(|e| e.to_string())?;
-    package::require(response.trim_ascii() == b"{}", "не получен ответ хука")
+    let response: Value =
+        serde_json::from_slice(&response).map_err(|_| "не получен JSON-ответ хука")?;
+    let hook = &response["hookSpecificOutput"];
+    package::require(
+        response.get("systemMessage").is_none()
+            && hook["hookEventName"] == "UserPromptSubmit"
+            && hook["additionalContext"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty()),
+        "хук не обработал проверочный запрос",
+    )
 }
 
 fn runtime(package: &Path, home: &Path) -> Result<PathBuf> {
