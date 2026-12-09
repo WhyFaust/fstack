@@ -4,7 +4,7 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-use crate::Result;
+use crate::{package::PR_DESCRIPTION_GUIDE, Result};
 use protocol::read_json;
 use serde_json::{json, Value};
 use std::{
@@ -255,7 +255,7 @@ pub fn run(arguments: &[OsString], package: &Path) -> Result<()> {
         return Err("Неизвестное событие координатора".into());
     };
     let payload = protocol::read_hook_json(std::io::stdin().lock(), 2_097_152);
-    let output = match payload {
+    let mut output = match payload {
         Ok(payload) => {
             let result = (|| {
                 let state = State::new(io::configured_directory("CODEX_HOME", ".codex")?)?;
@@ -277,6 +277,16 @@ pub fn run(arguments: &[OsString], package: &Path) -> Result<()> {
         }),
         Err(_) => json!({}),
     };
+    if matches!(event, "UserPromptSubmit" | "SubagentStart") {
+        if let Some(extra) = output.get_mut("hookSpecificOutput") {
+            if let Some(context) = extra["additionalContext"].as_str() {
+                extra["additionalContext"] = json!(format!(
+                    "{context} При создании или обновлении описания PR/MR соблюдай шаблон и правила из {}.",
+                    package.join(PR_DESCRIPTION_GUIDE).display()
+                ));
+            }
+        }
+    }
     println!("{output}");
     Ok(())
 }

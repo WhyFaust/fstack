@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 use crate::{version, Result};
 
 pub(crate) const PACKAGE_VERSION: &str = "launchers/package-version";
+pub(crate) const PR_DESCRIPTION_GUIDE: &str = "docs/pr-description.md";
+pub(crate) const PR_DESCRIPTION_TEMPLATE: &str = ".github/PULL_REQUEST_TEMPLATE.md";
 const PACKAGE_MAJOR: &str = "launchers/package-major";
 
 macro_rules! rx {
@@ -719,6 +721,10 @@ pub(crate) fn check_new_skill(root: &Path, name: &str) -> Result<()> {
     check_skill(root, name, &links, true)
 }
 
+pub(crate) fn check_description(body: &Path, template: &Path) -> Result<()> {
+    markdown::check_description(&read(template)?, &read(body)?)
+}
+
 pub(crate) fn check(root: &Path) -> Result<String> {
     native_notices(root)?;
     let manifest = json_file(&root.join(".codex-plugin/plugin.json"))?;
@@ -736,6 +742,8 @@ pub(crate) fn check(root: &Path) -> Result<String> {
     )?;
     require(!truthy(&manifest["mcpServers"]), "Неожиданная интеграция")?;
     hooks(root, string(&manifest, "hooks")?)?;
+    contained(root, root, PR_DESCRIPTION_GUIDE, false)?;
+    contained(root, root, PR_DESCRIPTION_TEMPLATE, false)?;
     let catalog = json_file(&root.join(".agents/plugins/marketplace.json"))?;
     require(
         catalog["name"] == "fstack" && catalog["plugins"].as_array().is_some_and(|v| v.len() == 1),

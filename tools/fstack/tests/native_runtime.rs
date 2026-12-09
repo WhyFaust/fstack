@@ -179,6 +179,88 @@ impl Runtime {
 }
 
 #[test]
+fn description_policy_reaches_direct_requests_coordinators_and_workers() {
+    let runtime = Runtime::new();
+    let guide = runtime.root.join("docs/pr-description.md");
+    for (event, fields) in [
+        ("UserPromptSubmit", json!({"prompt": "Опубликуй MR"})),
+        (
+            "UserPromptSubmit",
+            json!({"prompt": "/faust-mode Обнови описание MR"}),
+        ),
+        (
+            "SubagentStart",
+            json!({"agent_id":"worker","agent_type":"worker"}),
+        ),
+    ] {
+        let mut input = json!({"hook_event_name":event,"session_id":"test-session",
+            "turn_id":"test-turn","cwd":runtime.project});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let value = runtime.json(&["hook", event], Some(input));
+        let context = value["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(
+            context.contains(guide.to_str().unwrap()),
+            "{event}: {context}"
+        );
+    }
+}
+
+#[test]
+fn description_check_accepts_screenshot_and_rejects_empty_or_reordered_sections() {
+    let runtime = Runtime::new();
+    let description = runtime.project.join("description.md");
+    let why = "## Зачем\nПокупатель теряет корзину при возврате назад.\n\n";
+    let how = "## Как\nКорзина восстанавливается после возврата.\n\n";
+    let proof = "## Доказательства\n![Корзина с тремя товарами после возврата](/uploads/example/cart.png)\n";
+    fs::write(&description, format!("{why}{how}{proof}")).unwrap();
+    runtime.call(&["check-description", description.to_str().unwrap()], None);
+
+    let template = runtime.project.join("template.md");
+    fs::write(&template, "## Контекст\n\n## Результат\n\n### Интерфейс\n").unwrap();
+    fs::write(&description, "## Контекст\nКорзина.\n\n## Результат\n\n### Интерфейс\n<img src=\"/uploads/cart.png\" alt=\"Корзина после возврата\">\n").unwrap();
+    runtime.call(
+        &[
+            "check-description",
+            description.to_str().unwrap(),
+            template.to_str().unwrap(),
+        ],
+        None,
+    );
+
+    for (body, expected) in [
+        (format!("{why}{how}"), "Нет раздела «Доказательства»"),
+        (
+            format!("{why}{how}{proof}")
+                .lines()
+                .map(|line| format!("> {line}\n"))
+                .collect(),
+            "Нет раздела «Зачем»",
+        ),
+        (
+            format!("{why}{how}## Доказательства\n<!-- Приложите кадр -->"),
+            "Раздел «Доказательства» пуст",
+        ),
+        (format!("{how}{why}{proof}"), "Нет раздела «Как»"),
+    ] {
+        fs::write(&description, body).unwrap();
+        let result = Command::new(&runtime.binary)
+            .arg("--package")
+            .arg(&runtime.root)
+            .arg("check-description")
+            .arg(&description)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+    }
+}
+
+#[test]
 fn oversized_prompt_warns_without_overwriting_chat_mode() {
     let runtime = Runtime::new();
     let submit = |prompt: String| {

@@ -127,6 +127,8 @@ def check_hook_context(texts: list[str], root: Path, signals: dict[str, str], *,
         raise RuntimeError(f"В контексте текущего запроса отсутствует сообщение хука {mode!r}")
     if not active and "В этом чате включён faust-mode" in context:
         raise RuntimeError("Обычный запрос получил приглашение активного координатора")
+    if str(root / "docs/pr-description.md") not in context:
+        raise RuntimeError("Хук потерял правила для создания и обновления описаний PR/MR")
     if active and (str(root / "skills/route/SKILL.md") not in context or str(root / "docs/skills.md") not in context):
         raise RuntimeError("Активный хук не передал установленные пути маршрутизатора и каталога")
     for name, signal in signals.items():

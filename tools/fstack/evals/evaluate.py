@@ -225,7 +225,11 @@ def execute(args):
             shutil.copytree(work, before)
             package = temp / "package"
             if variant.get("ref"):
-                corpus.extract(args.repo, variant["ref"], package, ["skills", "docs"])
+                resources = ["skills", "docs"]
+                template = ".github/PULL_REQUEST_TEMPLATE.md"
+                if corpus.git(args.repo, "ls-tree", "--name-only", variant["ref"], "--", template):
+                    resources.append(template)
+                corpus.extract(args.repo, variant["ref"], package, resources)
                 instructions = (f"Применяй fstack из {package}. Прочитай skills/faust-mode/SKILL.md "
                                 "и следуй ему для текущей задачи. Корень проекта указан в cwd. "
                                 "Навыки доступны как файлы пакета. Эксперимент запускается без хуков.")
@@ -326,7 +330,7 @@ def assess(args, plan: dict, evidence: dict, sources: dict[str, Path], artifact_
             value = app_server.run(args.codex, home, work,
                 "Оцени evidence.json. Исходный код в input, результаты в A и B.", JUDGE,
                 args.model, args.effort, plan["timeout_seconds"])
-        if value["status"] == "completed" or (value["status"] == "timeout" and "artifact_sha256" in value):
+        if value["status"] == "completed":
             try:
                 verdict = json.loads(value["final"])
                 if not valid_judgment(verdict, evidence["criteria"]):
