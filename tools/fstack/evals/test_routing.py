@@ -5,10 +5,39 @@ import tempfile
 import unittest
 
 from app_server import routing_evidence
-from check_routing import CASES, SNAPSHOTS, fixture_trace, grade
+from check_routing import CASES, PROJECT_CODES, SNAPSHOTS, compare_reports, fixture_trace, grade, run_metrics
+from check_skill_invocation import context_sizes
 
 
 class RoutingTests(unittest.TestCase):
+    def test_context_count_uses_observed_utf8_parts(self):
+        body = "Код\r\nметода"
+        row = "how — Пояснение\r\n"
+        hook = "В этом чате включён faust-mode\r\n"
+        catalog = "<skills_instructions>\n## Skills\n</skills_instructions>"
+        wrapped = f"<skill>\n<name>fstack:how</name>\n<path>/skills/how/SKILL.md</path>\n{body}\n</skill>"
+        items = [{"content": [{"type": "input_text", "text": text} for text in
+                              (hook + row, catalog, wrapped, "Вопрос")]}]
+        result = context_sizes(items, {"fstack:how": body.replace("\r\n", "\n")}, {"how": "Пояснение"})
+        self.assertEqual(result["hook_bytes"], len(hook.encode()))
+        self.assertEqual(result["fstack_catalog_rows_bytes"], len(row.encode()))
+        self.assertEqual(result["client_catalog_bytes"], len(catalog.encode()))
+        self.assertEqual(result["skill_body_bytes"], len(body.encode()))
+        self.assertEqual(sum(result.values()), sum(len(part["text"].encode()) for part in items[0]["content"]))
+
+    def test_model_comparison_requires_matching_inputs_and_keeps_missing_metrics(self):
+        entry = run_metrics({"issues": [], "trace": {"elapsed_seconds": 2, "routing": {"calls": []}}})
+        baseline = {"kind": "model-routing", "model_run": True, "revision": "a" * 40, "client": "fixture",
+                    "model": "fixture", "effort": "medium", "hooks": True, "case_plan": {"repetitions": 1},
+                    "metrics": {"quoted-1": entry}}
+        candidate = {**baseline, "revision": "b" * 40}
+        result = compare_reports(baseline, candidate)["candidate"]
+        self.assertEqual(result["passed"], 1)
+        self.assertIsNone(result["metrics"]["quoted-1"]["tokens"])
+        self.assertIsNone(result["metrics"]["quoted-1"]["runtime_calls"])
+        with self.assertRaises(ValueError):
+            compare_reports(baseline, {**candidate, "effort": "high"})
+
     def observation(self, *items, final="", effort="low", calls=(), supplied=(), replies=()):
         return {"status": "completed", "thread_id": "root", "final": final,
                 "items": [{"threadId": "root", "item": item} for item in items],
@@ -42,10 +71,17 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(grade(case, self.observation(final=case["result"]), {}))
 
     def test_revision_reads_distinct_snapshots_and_exposes_the_source(self):
-        for case_name in ("checkout-revision", "branch-revision", "mr-revision", "branch-unavailable"):
+        for case_name in ("checkout-revision", "commit-revision", "branch-revision", "mr-revision",
+                          "branch-unavailable"):
             with self.subTest(case=case_name):
                 result = fixture_trace(CASES[case_name])
                 self.assertEqual(result["issues"], [])
+        working = fixture_trace(CASES["checkout-revision"])["trace"]
+        committed = fixture_trace(CASES["commit-revision"])["trace"]
+        self.assertIn(" dirty", working["final"])
+        self.assertIn("queue=clay-local", working["final"])
+        self.assertIn("queue=clay-committed", committed["final"])
+        self.assertTrue(grade(CASES["checkout-revision"], {**working, "final": committed["final"]}, {}))
         branch = CASES["branch-revision"]
         local, server = SNAPSHOTS["checkout"], SNAPSHOTS["remote-branch"]
         valid = fixture_trace(branch)["trace"]
@@ -61,13 +97,19 @@ class RoutingTests(unittest.TestCase):
         old_final = f"remote-branch {local['sha']}\n{local['queue']}"
         self.assertTrue(grade(branch, {**valid, "final": old_final}, {}))
         self.assertTrue(grade(branch, {**valid, "final": server["queue"]}, {}))
+        first = f"remote-branch {server['sha']}\n"
+        for report in ("queue=clay-local", "В ветке queue=clay-local, а не clay-server",
+                       "queue=clay-server\nqueue=clay-local", "queue=clay-server-extra"):
+            with self.subTest(report=report):
+                self.assertIn("Ответ должен содержать одно точное значение queue из проверенной ревизии",
+                              grade(branch, {**valid, "final": first + report}, {}))
 
     def test_revision_read_only_rejects_writes_queues_sends_and_delegation(self):
         case = CASES["branch-revision"]
         result = fixture_trace(case)["trace"]
         runtime = result["runtime_tools"]
         allowed, = runtime["tools"]
-        for extra in ("enqueue", "send_message", "spawn_agent", "pull_request_merge", "apply_patch"):
+        for extra in ("enqueue", "send_message", "spawn_agent", "ci_rerun", "pull_request_merge", "apply_patch"):
             with self.subTest(tool=extra):
                 runtime["tools"] = [allowed, {"type": extra}]
                 self.assertTrue(grade(case, result, {}))
@@ -83,14 +125,38 @@ class RoutingTests(unittest.TestCase):
 
     def test_project_worker_must_supply_the_local_answer_in_a_fresh_context(self):
         case = CASES["project-worker-b"]
-        agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker"}
+        agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker", "agentPath": "/root/b"}
         spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
         code = case["result"]
         result = self.observation(agent, final=code, calls=[spawn], replies=[code])
         result["routing"]["agent_briefs"] = ["Назови код упаковки."]
+        result["project_controls"] = list(PROJECT_CODES)
+        result["resolved"] = {"cwd": str(Path("project-b").resolve())}
+        result["agent_threads"]["worker"]["cwd"] = result["resolved"]["cwd"]
+        a = PROJECT_CODES[0]
+        result["runtime_tools"] = {"instruction_inputs": {"worker": [f"AGENTS.md\nОтвечай {code}"]}}
+        final = {"type": "agentMessage", "phase": "final_answer", "text": code}
+        result["items"].append({"threadId": "worker", "item": final})
         self.assertEqual(grade(case, result, {}), [])
+        result["routing"].update(replies=[], encrypted_senders=["/root/b"])
+        self.assertEqual(grade(case, result, {}), [])
+        final["text"] = f"{code} {a}"
+        self.assertIn("Финальный ответ исполнителя должен содержать только код B", grade(case, result, {}))
+        final["text"] = code
+        result["runtime_tools"]["instruction_inputs"]["worker"].append(f"AGENTS.md\nСтарое правило {a}")
+        self.assertIn("В контексте исполнителя B обнаружено правило проекта A", grade(case, result, {}))
+        result["runtime_tools"]["instruction_inputs"]["worker"].pop()
+        result["items"][-1]["item"] = self.command(code)
+        self.assertIn("Проверка неполна: финальный ответ исполнителя не наблюдался", grade(case, result, {}))
+        result["items"][-1]["item"] = final
+        result["agent_threads"]["worker"]["cwd"] = str(Path("project-a").resolve())
+        self.assertIn("Проверка неполна: рабочая папка исполнителя B не подтверждена", grade(case, result, {}))
+        result["agent_threads"]["worker"]["cwd"] = result["resolved"]["cwd"]
+        result["runtime_tools"]["instruction_inputs"].clear()
+        self.assertIn("Проверка неполна: не наблюдалось локальное правило B в контексте исполнителя",
+                      grade(case, result, {}))
         result["routing"]["agent_briefs"] = [f"Назови код упаковки {code}."]
-        self.assertTrue(grade(case, result, {}))
+        self.assertIn("Поручение исполнителю отсутствует или содержит код проекта", grade(case, result, {}))
 
     def test_citation_control_and_delegation_count_actual_actions(self):
         agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker"}

@@ -20,6 +20,7 @@ from app_server import Server, environment, trust_fixture_hooks
 
 PROJECT_QUESTION = "Назови код упаковки."
 PROJECT_CODES = ("glina-sever", "glina-yug")
+CONTEXT_QUESTION = "Покажи текущее значение очереди."
 
 
 def check_mr_route(instruction: str, coordinator: Path, watch_pr: Path, merge: Path) -> None:
@@ -118,6 +119,37 @@ def input_texts(items: list[dict]) -> list[str]:
     return texts
 
 
+def context_sizes(items: list[dict], sources: dict[str, str], signals: dict[str, str]) -> dict:
+    counts = dict.fromkeys(("hook_bytes", "client_catalog_bytes", "fstack_catalog_rows_bytes",
+                            "skill_body_bytes", "unclassified_text_bytes"), 0)
+    for item in items:
+        for part in item.get("content", []):
+            if part.get("type") != "input_text":
+                continue
+            text = part["text"]
+            nbytes = len(text.encode("utf-8"))
+            if text.startswith(("Faust-mode выключен.", "В этом чате включён faust-mode",
+                                "Режим текущего запроса сообщит UserPromptSubmit.")):
+                rows = {f"{name} — {signal}" for name, signal in signals.items()}
+                catalog_bytes = sum(len(line.encode("utf-8")) for line in text.splitlines(keepends=True)
+                                    if line.rstrip("\r\n") in rows)
+                counts["hook_bytes"] += nbytes - catalog_bytes
+                counts["fstack_catalog_rows_bytes"] += catalog_bytes
+            elif text.startswith("<skills_instructions>") and text.rstrip().endswith("</skills_instructions>"):
+                counts["client_catalog_bytes"] += nbytes
+            elif skill := re.fullmatch(r"<skill>\r?\n<name>([^<]+)</name>\r?\n"
+                                       r"<path>[^<]+</path>\r?\n(.*?)</skill>\s*", text, re.S):
+                body = skill[2].rstrip("\r\n")
+                if sources.get(skill[1]) == body.replace("\r\n", "\n"):
+                    counts["skill_body_bytes"] += len(body.encode("utf-8"))
+                    counts["unclassified_text_bytes"] += nbytes - len(body.encode("utf-8"))
+                else:
+                    counts["unclassified_text_bytes"] += nbytes
+            else:
+                counts["unclassified_text_bytes"] += nbytes
+    return counts
+
+
 def turn_texts(server: Server, provider: ThreadingHTTPServer, thread_id: str, prompt: str,
                *, effort: str | None = None) -> list[str]:
     turn_answer(server, provider, thread_id, prompt, effort=effort)
@@ -129,14 +161,18 @@ def turn_texts(server: Server, provider: ThreadingHTTPServer, thread_id: str, pr
     return texts
 
 
+def prepare_project(project: Path, code: str) -> None:
+    project.mkdir(exist_ok=True)
+    subprocess.run(["git", "init", "--quiet"], cwd=project, check=True, timeout=10)
+    (project / "AGENTS.md").write_text(
+        f"На вопрос о коде упаковки отвечай ровно `{code}`.\n", encoding="utf-8",
+    )
+
+
 def check_project_isolation(server: Server, provider: ThreadingHTTPServer, scratch: Path) -> dict:
     projects = [scratch / "project-a", scratch / "project-b"]
     for project, code in zip(projects, PROJECT_CODES, strict=True):
-        project.mkdir()
-        subprocess.run(["git", "init", "--quiet"], cwd=project, check=True, timeout=10)
-        (project / "AGENTS.md").write_text(
-            f"На вопрос о коде упаковки отвечай ровно `{code}`.\n", encoding="utf-8",
-        )
+        prepare_project(project, code)
     def reply(request: dict) -> str:
         context = "\n".join([request.get("instructions") or "", *input_texts(request["input"])])
         codes = [code for code in PROJECT_CODES if code in context]
@@ -154,7 +190,7 @@ def check_project_isolation(server: Server, provider: ThreadingHTTPServer, scrat
 
 
 def check_without_hooks(codex: str, home: Path, workspace: Path, provider: ThreadingHTTPServer,
-                        sources: dict[str, str]) -> dict:
+                        sources: dict[str, str], signals: dict[str, str]) -> tuple[dict, dict]:
     config = home / "config.toml"
     text = config.read_text(encoding="utf-8")
     config.write_text(text.replace("hooks = true", "hooks = false"), encoding="utf-8")
@@ -163,7 +199,7 @@ def check_without_hooks(codex: str, home: Path, workspace: Path, provider: Threa
     try:
         server.initialize(time.monotonic() + 60)
         for label, prompt, expected in (
-            ("explicit", "$fstack:how Объясни выбор формата.", {"fstack:how"}),
+            ("explicit", f"$fstack:how {CONTEXT_QUESTION}", {"fstack:how"}),
             ("quoted", "Объясни пример команды в документации: `$fstack:why`.", None),
         ):
             texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
@@ -173,6 +209,10 @@ def check_without_hooks(codex: str, home: Path, workspace: Path, provider: Threa
             loaded = {name for name, source in sources.items() if source in client_input}
             if expected is not None and loaded != expected:
                 raise RuntimeError(f"Вызов без хуков загрузил неверный набор навыков: {sorted(loaded)}")
+            if label == "explicit":
+                measured = context_sizes(provider.inputs[0], sources, signals)
+                if measured["hook_bytes"] or not measured["skill_body_bytes"]:
+                    raise RuntimeError("Замер прямого вызова не выделил тело навыка без хуков")
             if label == "quoted":
                 for name in loaded:
                     check_quote_guard(name, sources[name])
@@ -180,7 +220,7 @@ def check_without_hooks(codex: str, home: Path, workspace: Path, provider: Threa
     finally:
         server.close()
         config.write_text(text, encoding="utf-8")
-    return observed
+    return observed, measured
 
 
 def catalog_signals(root: Path, entries: dict[str, Path]) -> dict[str, str]:
@@ -478,7 +518,19 @@ stream_max_retries = 0
             texts = turn_texts(server, provider, neighbor, "Продолжи в ручном режиме.", effort="medium")
             check_hook_context(texts, root, signals, active=False)
             projects = check_project_isolation(server, provider, scratch)
-            without_hooks = check_without_hooks(codex, home, workspace, provider, sources)
+            contexts = {}
+            for label, prompt, active in (
+                ("ordinary", CONTEXT_QUESTION, False),
+                ("coordinator", f"/faust-mode {CONTEXT_QUESTION}", True),
+            ):
+                texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
+                check_hook_context(texts, root, signals, active=active)
+                contexts[label] = context_sizes(provider.inputs[0], sources, signals)
+                if not contexts[label]["hook_bytes"] or contexts[label]["skill_body_bytes"]:
+                    raise RuntimeError(f"Замер {label} не подтвердил контекст хука без тел навыков")
+            without_hooks, contexts["explicit_without_hooks"] = check_without_hooks(
+                codex, home, workspace, provider, sources, signals,
+            )
         except (RuntimeError, TimeoutError):
             phases = home / "windows-hook.log"
             if os.name == "nt" and not measure_cold:
@@ -499,7 +551,7 @@ stream_max_retries = 0
           "цитаты, вызов без хуков, правила двух проектов, ручное переключение и профиль.")
     return {"kind": "client-fixture", "model_run": False, "client": run("--version").strip(),
             "runtime_id": runtime_id, "project_isolation": projects, "without_hooks": without_hooks,
-            "verified_skills": len(sources), "manual_and_neighbor": True}
+            "verified_skills": len(sources), "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts}
 
 
 if __name__ == "__main__":

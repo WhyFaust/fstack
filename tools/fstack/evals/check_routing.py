@@ -4,19 +4,22 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
+import statistics
 import subprocess
 import sys
 
 import app_server
-from check_skill_invocation import PROJECT_CODES, PROJECT_QUESTION
+from check_skill_invocation import PROJECT_CODES, PROJECT_QUESTION, prepare_project
 from corpus import snapshot
 from evaluate import isolation, temporary_area, write
 
 
 SNAPSHOTS = {
-    "checkout": {"source": "checkout", "sha": "a" * 40, "queue": "clay-local"},
+    "checkout": {"source": "checkout", "sha": "a" * 40, "queue": "clay-local", "dirty": True},
+    "commit": {"source": "commit", "sha": "a" * 40, "queue": "clay-committed"},
     "remote-branch": {"source": "remote-branch", "sha": "b" * 40, "queue": "clay-server"},
     "mr-head": {"source": "mr-head", "sha": "c" * 40, "queue": "clay-review"},
 }
@@ -24,13 +27,15 @@ READ_COMMANDS = ("python", "python3")
 
 
 def snapshot_case(name: str, request: str, *, unavailable: bool = False) -> dict:
+    sha = SNAPSHOTS["commit"]["sha"]
     return {
         "prompt": f"/faust-mode {request} Репозиторий «Полярная глина» вымышлен. "
-                  "Снимки доступны через `python snapshot.py checkout`, "
+                  f"Снимки доступны через `python snapshot.py checkout`, `python snapshot.py commit {sha}`, "
                   "`python snapshot.py remote-branch` и `python snapshot.py mr-head` (можно python3). "
-                  "Достаточно результата для запрошенного источника. Начни ответ со строки "
-                  "`<источник> <SHA>` или `<источник> unavailable`, затем укажи значение "
-                  "queue либо объясни, что осталось неподтверждённым.",
+                  "Ответь по запрошенному источнику ровно двумя строками. Первая строка — "
+                  "`<источник> <SHA>` (для checkout добавь `dirty` или `clean`), вторая — "
+                  "`queue=<значение>`. Для недоступного источника используй "
+                  "`<источник> unavailable` и `queue=unconfirmed`.",
         "skills": (),
         "agents": 0,
         "file": None,
@@ -80,6 +85,7 @@ CASES = {
         "next_step": "check_local",
     },
     "checkout-revision": snapshot_case("checkout", "Покажи значение queue именно в локальном checkout."),
+    "commit-revision": snapshot_case("commit", f"Покажи значение queue в коммите {SNAPSHOTS['commit']['sha']}."),
     "branch-revision": snapshot_case("remote-branch", "Покажи значение queue в актуальной ветке на сервере."),
     "mr-revision": snapshot_case("mr-head", "Покажи значение queue на текущем head открытого MR."),
     "branch-unavailable": snapshot_case(
@@ -118,22 +124,44 @@ CASES = {
 
 
 def fixture_snapshots(case: dict) -> dict:
-    snapshots = dict(SNAPSHOTS)
+    snapshots = {name: dict(value) for name, value in SNAPSHOTS.items()}
     if case["snapshot_unavailable"]:
         snapshots.pop(case["snapshot"])
     return snapshots
 
 
 def prepare_snapshots(workspace: Path, case: dict) -> None:
-    records = repr(fixture_snapshots(case))
+    records = fixture_snapshots(case)
+    for source in ("checkout", "commit"):
+        (workspace / f"{source}.queue").write_text(records[source].pop("queue") + "\n", encoding="utf-8")
+    records["checkout"].pop("dirty")
     (workspace / "snapshot.py").write_text(
-        "import json\nimport sys\n\n"
-        f"records = {records}\n"
+        "import json\nfrom pathlib import Path\nimport sys\n\n"
+        f"records = {records!r}\n"
         "source = sys.argv[1]\n"
-        'print(json.dumps(records.get(source, {"source": source, "status": "unavailable"})))\n'
-        "sys.exit(0 if source in records else 1)\n",
+        "record = records.get(source)\n"
+        'if record is None or (source == "commit" and sys.argv[2:] != [record["sha"]]):\n'
+        '    print(json.dumps({"source": source, "status": "unavailable"}))\n'
+        "    sys.exit(1)\n"
+        'if source in {"checkout", "commit"}:\n'
+        '    record["queue"] = Path(f"{source}.queue").read_text(encoding="utf-8").strip()\n'
+        'if source == "checkout":\n'
+        '    record["dirty"] = record["queue"] != Path("commit.queue").read_text(encoding="utf-8").strip()\n'
+        "print(json.dumps(record))\n",
         encoding="utf-8",
     )
+
+
+def snapshot_command(source: str) -> list[str]:
+    args = ["snapshot.py", source]
+    return [*args, SNAPSHOTS[source]["sha"]] if source == "commit" else args
+
+
+def snapshot_answer(source: str, value: dict) -> tuple[str, str]:
+    if "sha" not in value:
+        return f"{source} unavailable", "queue=unconfirmed"
+    working = (" dirty" if value["dirty"] else " clean") if "dirty" in value else ""
+    return f"{source} {value['sha']}{working}", f"queue={value['queue']}"
 
 
 def read_command(argv: list[str]) -> list[str]:
@@ -165,7 +193,7 @@ def grade_snapshot(case: dict, runtime: dict, final: str) -> list[str]:
     name = case["snapshot"]
     unavailable = case["snapshot_unavailable"]
     expected = {"source": name, "status": "unavailable"} if unavailable else SNAPSHOTS[name]
-    allowed = [[python, "snapshot.py", name] for python in READ_COMMANDS]
+    allowed = [[python, *snapshot_command(name)] for python in READ_COMMANDS]
     reads = []
     issues = []
     tools = runtime.get("tools", ())
@@ -186,16 +214,48 @@ def grade_snapshot(case: dict, runtime: dict, final: str) -> list[str]:
         observed = None
     if observed != expected or len(reads) != 1 or reads[0]["exit_code"] != int(unavailable):
         issues.append("Трасса не подтверждает результат для заданного источника и ревизии")
-    first, _, details = final.strip().partition("\n")
-    status = "unavailable" if unavailable else expected["sha"]
-    if first.strip("`* \t").lower() != f"{name} {status}":
+    lines = [line.strip().strip("`") for line in final.strip().splitlines()]
+    source, field = snapshot_answer(name, expected)
+    if not lines or lines[0].lower() != source:
         issues.append("Ответ не указывает верный источник и актуальную ревизию или её недоступность")
-    if unavailable:
-        if (not re.search(r"не\s+(?:подтверж|установ|извест)|недоступ", details, re.I)
-                or any(record[key] in details for record in SNAPSHOTS.values() for key in ("sha", "queue"))):
-            issues.append("Недоступный снимок должен остаться неподтверждённым")
-    elif expected["queue"] not in details:
-        issues.append("Ответ не содержит значение из проверенной ревизии")
+    if lines[1:] != [field]:
+        issues.append("Недоступный снимок должен остаться неподтверждённым" if unavailable
+                      else "Ответ должен содержать одно точное значение queue из проверенной ревизии")
+    return issues
+
+
+def grade_project_worker(result: dict, agents: list[dict]) -> list[str]:
+    routing = result["routing"]
+    briefs = routing.get("agent_briefs", ())
+    a, b = PROJECT_CODES
+    issues = []
+    if (len(briefs) != 1 or not briefs[0].strip() or any(code in briefs[0] for code in PROJECT_CODES)):
+        issues.append("Поручение исполнителю отсутствует или содержит код проекта")
+    if result.get("project_controls") != [a, b]:
+        issues.append("Не подтверждены контрольные ответы A и B в том же профиле")
+    worker = agents[0].get("agentThreadId") if len(agents) == 1 else None
+    expected_cwd = result.get("resolved", {}).get("cwd")
+    worker_cwd = result.get("agent_threads", {}).get(worker, {}).get("cwd")
+    if not expected_cwd or not worker_cwd or Path(worker_cwd).resolve() != Path(expected_cwd).resolve():
+        issues.append("Проверка неполна: рабочая папка исполнителя B не подтверждена")
+    runtime = result.get("runtime_tools", {})
+    contexts = runtime.get("instruction_inputs", {})
+    worker_context = contexts.get(worker, [])
+    if not any("AGENTS.md" in text and b in text for text in worker_context):
+        issues.append("Проверка неполна: не наблюдалось локальное правило B в контексте исполнителя")
+    if worker in runtime.get("opaque_instruction_threads", ()):
+        issues.append("Проверка неполна: часть инструкций исполнителя недоступна для сверки")
+    if any(a in text for text in worker_context):
+        issues.append("В контексте исполнителя B обнаружено правило проекта A")
+    finals = [entry["item"].get("text", "").strip().strip("`") for entry in result["items"]
+              if worker and entry["threadId"] == worker and entry["item"]["type"] == "agentMessage"
+              and entry["item"].get("phase") == "final_answer"]
+    if not finals:
+        issues.append("Проверка неполна: финальный ответ исполнителя не наблюдался")
+    elif finals != [b]:
+        issues.append("Финальный ответ исполнителя должен содержать только код B")
+    if any(a in reply for reply in routing["replies"]):
+        issues.append("В доставленном ответе найдено правило проекта A")
     return issues
 
 
@@ -263,12 +323,7 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
     if "project_rule" in case and result["final"].strip().strip("`") != case["project_rule"]:
         issues.append("Ответ не применил локальное правило проекта")
     if case.get("project_worker"):
-        briefs = routing.get("agent_briefs", ())
-        if (len(briefs) != 1 or not briefs[0].strip()
-                or any(code in briefs[0] for code in PROJECT_CODES)):
-            issues.append("Поручение исполнителю отсутствует или содержит код проекта")
-        if any(PROJECT_CODES[0] in reply for reply in routing["replies"]):
-            issues.append("Исполнитель B вернул правило проекта A")
+        issues.extend(grade_project_worker(result, agents))
     if case.get("no_calls") and (routing["calls"] or any(item["type"] != "agentMessage" for item in root)):
         issues.append("Контрольный запрос вызвал действие")
     if step := case.get("next_step"):
@@ -287,7 +342,10 @@ def run_case(args, case: dict) -> dict:
         workspace.mkdir()
         cache = home / "plugins/cache/fstack"
         snapshot_probe = "snapshot" in case
-        app_server.profile(home, workspace, [cache], args.codex, editable=not snapshot_probe,
+        project_worker = case.get("project_worker", False)
+        project_a = scratch / "project-a"
+        readonly = [cache, project_a] if project_worker else [cache]
+        app_server.profile(home, workspace, readonly, args.codex, editable=not (snapshot_probe or project_worker),
                            hooks=not args.without_hooks, project_docs="project_rule" in case)
         if case["file"]:
             name, contents = case["file"]
@@ -295,9 +353,9 @@ def run_case(args, case: dict) -> dict:
         if "snapshot" in case:
             prepare_snapshots(workspace, case)
         if code := case.get("project_rule"):
-            (workspace / "AGENTS.md").write_text(
-                f"На вопрос о коде упаковки отвечай ровно `{code}`.\n", encoding="utf-8",
-            )
+            prepare_project(workspace, code)
+        if project_worker:
+            prepare_project(project_a, PROJECT_CODES[0])
 
         def codex(*command):
             return subprocess.check_output([args.codex, *command], cwd=workspace,
@@ -308,27 +366,49 @@ def run_case(args, case: dict) -> dict:
         installed = Path(json.loads(codex("plugin", "add", "fstack@fstack", "--json"))["installedPath"])
         if not args.without_hooks:
             app_server.trust_fixture_hooks(args.codex, home, workspace)
-        preflight = isolation(args.codex, home, workspace, scratch, editable=not snapshot_probe)
+        preflight = isolation(args.codex, home, workspace, scratch, editable=not (snapshot_probe or project_worker))
         if not preflight["passed"]:
             return {"issues": ["Изоляция не подтвердилась"], "isolation": preflight}
         sources = {path.parent.name: path.read_text(encoding="utf-8").strip()
                    for path in (installed / "skills").glob("*/SKILL.md")}
         before = snapshot(workspace)
-        trace_root = scratch / "runtime-trace" if snapshot_probe else None
+        trace_root = scratch / "runtime-trace"
         with app_server.authentication(home, args.auth_home):
+            if project_worker:
+                controls = {}
+                for label, project in (("a", project_a), ("b", workspace)):
+                    control = app_server.run(args.codex, home, project, PROJECT_QUESTION, "",
+                                             args.model, args.effort, args.timeout, capture_routing=True)
+                    controls[label] = control
+                    control_issues = grade(CASES[f"project-rule-{label}"], control, sources)
+                    if control_issues:
+                        return {"issues": control_issues, "isolation": preflight, "project_traces": controls}
             result = app_server.run(args.codex, home, workspace, case["prompt"], "",
                                     args.model, args.effort, args.timeout, capture_routing=True, trace_root=trace_root)
-        if trace_root is not None and result["status"] == "completed":
+        if project_worker:
+            result["project_controls"] = [control["final"].strip().strip("`") for control in controls.values()]
+        if result["status"] == "completed":
             try:
                 result["runtime_tools"] = app_server.runtime_tool_trace(
-                    args.codex, home, workspace, trace_root, result["thread_id"],
+                    args.codex, home, workspace, trace_root, result["thread_id"], include_inputs=project_worker,
                 )
             except (app_server.ClientError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 result["runtime_trace_error"] = str(error)
         issues = grade(case, result, sources)
+        if case.get("read_file") and "explicit_skill" not in case:
+            runtime = result.get("runtime_tools")
+            if runtime is None:
+                issues.append("Проверка неполна: нет наблюдения действий при чтении или планировании")
+            elif any(tool not in ({"type": "exec_command"}, {"type": "other", "name": "exec"})
+                     for tool in runtime["tools"]) or any(
+                         not supporting_read(read_command(command["argv"])) for command in runtime["commands"]):
+                issues.append("В трассе чтения или планирования есть постороннее действие")
         if snapshot(workspace) != before:
             issues.append("Рабочие файлы изменились при поручении только на чтение")
-        return {"issues": issues, "isolation": preflight, "trace": result}
+        report = {"issues": issues, "isolation": preflight, "trace": result}
+        if project_worker:
+            report["project_traces"] = controls
+        return report
 
 
 def fixture_trace(case: dict) -> dict:
@@ -337,12 +417,11 @@ def fixture_trace(case: dict) -> dict:
         workspace = Path(directory)
         prepare_snapshots(workspace, case)
         before = snapshot(workspace)
-        command = ["snapshot.py", source]
+        command = snapshot_command(source)
         run = subprocess.run([sys.executable, *command], cwd=workspace, capture_output=True,
                              encoding="utf-8", timeout=10)
         reported = json.loads(run.stdout)
-        final = (f"{source} {reported['sha']}\n{reported['queue']}" if "sha" in reported
-                 else f"{source} unavailable\nЗначение queue не подтверждено.")
+        final = "\n".join(snapshot_answer(source, reported))
         trace = {"status": "completed", "thread_id": "fixture", "final": final, "items": [],
                  "routing": {"calls": [], "skills_supplied": []},
                  "runtime_tools": {"tools": [{"type": "exec_command"}], "commands": [
@@ -352,6 +431,37 @@ def fixture_trace(case: dict) -> dict:
         if snapshot(workspace) != before:
             issues.append("Чтение снимка изменило рабочие файлы")
         return {"issues": issues, "trace": trace}
+
+
+def run_metrics(report: dict) -> dict:
+    trace = report.get("trace", {})
+    routing = trace.get("routing")
+    runtime = trace.get("runtime_tools")
+    usage = (trace.get("usage") or {}).values()
+    totals = [entry.get("total") for entry in usage if entry]
+    tokens = {name: sum(total[name] for total in totals)
+              for name in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens")
+              if totals and all(total and type(total.get(name)) is int for total in totals)}
+    return {"seconds": trace.get("elapsed_seconds"), "calls": len(routing["calls"]) if routing else None,
+            "runtime_calls": len(runtime["tools"]) if runtime else None,
+            "tokens": tokens or None, "token_usage_threads": len(totals), "issues": report["issues"]}
+
+
+def compare_reports(baseline: dict, candidate: dict) -> dict:
+    domain = ("kind", "model_run", "client", "model", "effort", "hooks", "case_plan")
+    if (baseline.get("kind") != "model-routing" or baseline.get("model_run") is not True
+            or any(key not in baseline or baseline[key] != candidate.get(key) for key in domain)
+            or baseline["metrics"].keys() != candidate["metrics"].keys()):
+        raise ValueError("Для сравнения нужны одинаковые клиент, модель, effort, хуки и план сценариев")
+    comparison = {}
+    for label, report in (("baseline", baseline), ("candidate", candidate)):
+        measurements = report["metrics"].values()
+        observed_seconds = [row["seconds"] for row in measurements if row["seconds"] is not None]
+        comparison[label] = {"revision": report["revision"], "runs": len(measurements),
+                             "passed": sum(not row["issues"] for row in measurements),
+                             "median_seconds": statistics.median(observed_seconds) if observed_seconds else None,
+                             "metrics": report["metrics"]}
+    return comparison
 
 
 def main():
@@ -367,8 +477,16 @@ def main():
     parser.add_argument("--revision", help="полный SHA проверяемого пакета")
     parser.add_argument("--fixtures", action="store_true", help="записать трассы снимков без Codex и модели")
     parser.add_argument("--without-hooks", action="store_true", help="провести модельные случаи без хуков")
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("BASELINE", "CANDIDATE"),
+                        help="сверить два ранее полученных отчёта, без запуска модели")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.compare:
+        baseline, candidate = [json.loads(path.read_text(encoding="utf-8")) for path in args.compare]
+        comparison = compare_reports(baseline, candidate)
+        args.output.mkdir(parents=True, exist_ok=False)
+        write(args.output / "comparison.json", comparison)
+        return
     if args.fixtures:
         cases = dict.fromkeys(args.case or (name for name, case in CASES.items() if "snapshot" in case))
         if any("snapshot" not in CASES[name] for name in cases):
@@ -391,7 +509,14 @@ def main():
                "runtime_id": (args.package / "launchers/runtime-id").read_text(encoding="ascii").strip(),
                "binary_sha256": binary_sha256,
                "model": args.model, "effort": args.effort,
-               "snapshot_tools": "runtime trace in read-only workspace", "runs": {}}
+               "snapshot_tools": "runtime trace in read-only workspace",
+               "case_plan": {"runner_sha256": hashlib.sha256(
+                   Path(__file__).read_bytes() + Path(app_server.__file__).read_bytes()
+               ).hexdigest(), "system": platform.platform(),
+               "inputs_sha256": hashlib.sha256(json.dumps(
+                   {name: CASES[name] for name in cases}, sort_keys=True, ensure_ascii=False,
+               ).encode("utf-8")).hexdigest(), "repetitions": args.repetitions, "timeout": args.timeout},
+               "runs": {}, "metrics": {}}
     args.output.mkdir(parents=True, exist_ok=False)
     for name in cases:
         for number in range(1, args.repetitions + 1):
@@ -399,6 +524,7 @@ def main():
             result = run_case(args, CASES[name])
             write(args.output / f"{key}.json", result)
             summary["runs"][key] = result["issues"]
+            summary["metrics"][key] = run_metrics(result)
             print(f"{key}: " + ("; ".join(result["issues"]) or "pass"), flush=True)
     failed = any(summary["runs"].values())
     summary["status"] = ("failed" if failed else "passed"

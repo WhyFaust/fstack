@@ -1,14 +1,19 @@
 from copy import deepcopy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
-from benchmark import HookRunner, catalog_signals, expect_context, fingerprint, measure, read_result, summary
+from benchmark import (RELEASE_TIMES, HookRunner, catalog_signals, expect_context, fingerprint,
+                       measure, measure_releases, read_result, summary)
 
 
 def active_response(root: Path) -> dict:
@@ -42,6 +47,81 @@ def recorded_result() -> dict:
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_release_reports_failures_by_stage_and_keeps_other_version(self):
+        baseline, candidate = "v0.2.15", "v0.2.16"
+        binary_name = "fstack.exe" if os.name == "nt" else "fstack"
+        target = "fixture-target"
+        for failure in ("tag", "download", "checksum", "measurement", None):
+            with self.subTest(stage=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                executable = root / "codex"
+                executable.touch()
+                args = SimpleNamespace(codex=executable, tags=[baseline, candidate], samples=5,
+                                       output=root / "report.json")
+                packages = {}
+                for tag in args.tags:
+                    data = io.BytesIO()
+                    with ZipFile(data, "w") as archive:
+                        archive.writestr("fstack/launchers/package-version", tag[1:] + "\n")
+                        archive.writestr("fstack/launchers/runtime-id", "b" * 64 + "\n")
+                        archive.writestr(f"fstack/bin/{binary_name}", b"runtime fixture")
+                    packages[tag] = data.getvalue()
+
+                def git(command, **_kwargs):
+                    if command[-1] == "--version":
+                        return "codex-cli fixture\n"
+                    ref = command[-2]
+                    if ref.endswith(baseline) and failure == "tag":
+                        raise subprocess.CalledProcessError(2, command)
+                    return f"{'a' * 40}\t{ref}\n"
+
+                def download(url, **_kwargs):
+                    tag, name = url.split("/")[-2:]
+                    if tag == baseline and failure == "download":
+                        raise OSError("транспорт недоступен")
+                    raw = packages[tag]
+                    if name.endswith(".sha256"):
+                        digest = "c" * 64 if tag == baseline and failure == "checksum" else hashlib.sha256(raw).hexdigest()
+                        raw = f"{digest}  {name.removesuffix('.sha256')}\n".encode()
+                    return io.BytesIO(raw)
+
+                def check(package, _codex, _scratch, *, measure_cold):
+                    self.assertTrue(measure_cold)
+                    version = (package / "launchers/package-version").read_text().strip()
+                    if f"v{version}" == baseline and failure == "measurement":
+                        raise RuntimeError("runtime не готов")
+                    return {**dict.fromkeys(RELEASE_TIMES, 1.0), "package_version": version,
+                            "runtime_id": "b" * 64, "binary_sha256": hashlib.sha256(b"runtime fixture").hexdigest(),
+                            "client": "codex-cli fixture", "cold_hook_input_bytes": 6, "warm_hook_input_bytes": 5}
+
+                with (patch("benchmark.release_target", return_value=target),
+                      patch("benchmark.subprocess.check_output", side_effect=git),
+                      patch("benchmark.urlopen", side_effect=download),
+                      patch("builtins.print"),
+                      patch.dict(sys.modules, {"check_skill_invocation": SimpleNamespace(check=check)})):
+                    if failure:
+                        with self.assertRaises(SystemExit) as failure_exit:
+                            measure_releases(args)
+                        self.assertEqual(failure_exit.exception.code, 1)
+                    else:
+                        measure_releases(args)
+                entries = json.loads(args.output.read_text(encoding="utf-8"))["releases"]
+                good = entries[candidate]
+                self.assertEqual(good["preparation"], {"status": "ready"})
+                self.assertEqual(good["results"]["warm_ready"]["samples_ms"], [1000.0] * 5)
+                self.assertTrue(good["verified"])
+                base = entries[baseline]
+                self.assertEqual(base["verified"], failure is None)
+                self.assertEqual(base["successes"], 0 if failure else 5)
+                if failure in ("tag", "download", "checksum"):
+                    self.assertEqual(base["preparation"]["stage"], failure)
+                    self.assertEqual(base["failures"], [])
+                    self.assertEqual(base["results"], {})
+                elif failure == "measurement":
+                    self.assertEqual(base["preparation"], {"status": "ready"})
+                    self.assertEqual({row["stage"] for row in base["failures"]}, {"measurement"})
+                    self.assertEqual(base["results"], {})
+
     def test_current_report_requires_no_inline_catalog_and_legacy_report_still_loads(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "benchmark.json"

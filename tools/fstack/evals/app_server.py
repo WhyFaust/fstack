@@ -34,7 +34,7 @@ def delegations(result: dict) -> list[dict]:
 
 
 def agent_settings(thread: dict) -> dict:
-    return {key: thread[key] for key in ("id", "model", "reasoningEffort") if key in thread}
+    return {key: thread[key] for key in ("id", "model", "reasoningEffort", "cwd") if key in thread}
 
 
 def environment(home: Path, *, isolated_user: bool = False) -> dict[str, str]:
@@ -300,7 +300,8 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
             "encrypted_senders": sorted(encrypted_senders)}
 
 
-def runtime_tool_trace(executable: str, home: Path, workspace: Path, root: Path, thread_id: str) -> dict:
+def runtime_tool_trace(executable: str, home: Path, workspace: Path, root: Path, thread_id: str,
+                       *, include_inputs: bool = False) -> dict:
     bundles = [path.parent for path in root.rglob("manifest.json")
                if json.loads(path.read_text(encoding="utf-8")).get("root_thread_id") == thread_id]
     if len(bundles) != 1:
@@ -316,7 +317,24 @@ def runtime_tool_trace(executable: str, home: Path, workspace: Path, root: Path,
                  "exit_code": operation["result"]["exit_code"]}
                 for operation in state["terminal_operations"].values()
                 if operation["request"]["type"] == "exec_command" and operation["result"] is not None]
-    return {"tools": tools, "commands": commands}
+    trace = {"tools": tools, "commands": commands}
+    if not include_inputs:
+        return trace
+    inputs, opaque = {}, set()
+    items = state["conversation_items"]
+    for call in state["inference_calls"].values():
+        texts = inputs.setdefault(call["thread_id"], {})
+        for item_id in call["request_item_ids"]:
+            item = items[item_id]
+            for part in item["body"]["parts"]:
+                if part["type"] == "text":
+                    texts[part["text"]] = None
+                elif part["type"] == "code":
+                    texts[part["source"]] = None
+                elif item["kind"] == "message" and item["role"] in {"system", "developer", "user"}:
+                    opaque.add(call["thread_id"])
+    return {**trace, "instruction_inputs": {thread: list(texts) for thread, texts in inputs.items()},
+            "opaque_instruction_threads": sorted(opaque)}
 
 
 def run(executable: str, home: Path, workspace: Path, prompt: str, instructions: str,
@@ -378,7 +396,8 @@ def run(executable: str, home: Path, workspace: Path, prompt: str, instructions:
         agent_ids = {x["item"]["agentThreadId"] for x in result["items"]
                      if x["item"]["type"] == "subAgentActivity" and x["item"].get("kind") == "started"}
         for agent_id in sorted(agent_ids):
-            if result.get("agent_threads", {}).get(agent_id, {}).get("model"):
+            metadata = result.get("agent_threads", {}).get(agent_id, {})
+            if metadata.get("model") and metadata.get("cwd"):
                 continue
             try:
                 child = server.request("thread/read", {"threadId": agent_id, "includeTurns": False}, deadline)
