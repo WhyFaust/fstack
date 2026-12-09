@@ -1,11 +1,13 @@
 use super::{io, matches, read_json};
 use serde_json::Value;
 use std::{
+    fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Component, Path},
 };
 
 const HEADER_LIMIT: u64 = 256 * 1024;
+const RECENT_LIMIT: u64 = 64 * 1024;
 const TAIL_LIMIT: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,7 +34,41 @@ pub(super) struct Turn {
 
 struct Transcript {
     header: Value,
-    tail: String,
+    file: BufReader<File>,
+    head: u64,
+    size: u64,
+}
+
+impl Transcript {
+    fn tail(&mut self, limit: u64) -> Option<String> {
+        let start = self.size.saturating_sub(limit).max(self.head);
+        self.file.seek(SeekFrom::Start(start)).ok()?;
+        let mut tail = vec![0; self.size.checked_sub(start)? as usize];
+        self.file.read_exact(&mut tail).ok()?;
+        let first = if start == self.head {
+            0
+        } else {
+            tail.iter().position(|&c| c == b'\n')? + 1
+        };
+        let end = tail.iter().rposition(|&c| c == b'\n')?;
+        if first > end {
+            return None;
+        }
+        tail.truncate(end);
+        tail.drain(..first);
+        String::from_utf8(tail).ok()
+    }
+
+    fn current_turn(&mut self, cwd: &Path, expected: Option<&str>) -> Option<Turn> {
+        let recent = self.tail(RECENT_LIMIT);
+        let turn = recent
+            .as_deref()
+            .and_then(|tail| latest_turn(tail, &self.header, cwd, expected));
+        if turn.is_some() || self.size.saturating_sub(self.head) <= RECENT_LIMIT {
+            return turn;
+        }
+        latest_turn(&self.tail(TAIL_LIMIT)?, &self.header, cwd, expected)
+    }
 }
 
 fn turn_id(id: &Value) -> bool {
@@ -109,25 +145,11 @@ fn transcript(state: &Path, path: &Value, session: &str) -> Option<Transcript> {
         return None;
     }
 
-    let head = first.len() as u64;
-    let start = metadata.len().saturating_sub(TAIL_LIMIT).max(head);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut tail = Vec::new();
-    file.take(TAIL_LIMIT).read_to_end(&mut tail).ok()?;
-    let first_line = if start == head {
-        0
-    } else {
-        tail.iter().position(|&c| c == b'\n')? + 1
-    };
-    let end = tail.iter().rposition(|&c| c == b'\n')?;
-    if first_line > end {
-        return None;
-    }
-    tail.truncate(end);
-    tail.drain(..first_line);
     Some(Transcript {
         header: meta["payload"].take(),
-        tail: String::from_utf8(tail).ok()?,
+        file,
+        head: first.len() as u64,
+        size: metadata.len(),
     })
 }
 
@@ -151,14 +173,10 @@ struct ActiveTurn {
     delegated: bool,
 }
 
-fn latest_turn(
-    transcript: &Transcript,
-    cwd: Option<&Path>,
-    expected: Option<&str>,
-) -> Option<Turn> {
+fn latest_turn(tail: &str, header: &Value, cwd: &Path, expected: Option<&str>) -> Option<Turn> {
     let mut turn: Option<ActiveTurn> = None;
     let mut communication = false;
-    for line in transcript.tail.lines().filter(|line| {
+    for line in tail.lines().filter(|line| {
         [
             "\"task_started\"",
             "\"turn_started\"",
@@ -201,11 +219,9 @@ fn latest_turn(
                 turn = None;
             }
             (Some("turn_context"), _) if data["turn_id"] == active.id => {
-                if let Some(cwd) = cwd {
-                    let recorded = Path::new(data["cwd"].as_str()?);
-                    if !io::same_directory(recorded, cwd) {
-                        return None;
-                    }
+                let recorded = Path::new(data["cwd"].as_str()?);
+                if !io::same_directory(recorded, cwd) {
+                    return None;
                 }
                 if let Some(mode) = data.get("collaboration_mode") {
                     if Mode::read(&mode["mode"])? == Mode::Plan {
@@ -232,7 +248,7 @@ fn latest_turn(
     (turn.context_seen || turn.mode == Mode::Plan).then_some(Turn {
         mode: turn.mode,
         delegated: turn.delegated,
-        root: turn.context_seen && !turn.delegated && transcript.header["source"].is_string(),
+        root: turn.context_seen && !turn.delegated && header["source"].is_string(),
     })
 }
 
@@ -247,9 +263,10 @@ pub(super) fn current(
     if path.is_null() {
         return Ok(None);
     }
-    let local = transcript(state, path, session)
+    let mut local = transcript(state, path, session)
         .ok_or("журнал чата отсутствует, недоступен или имеет неизвестный заголовок")?;
-    let mut turn = latest_turn(&local, Some(cwd), turn)
+    let mut turn = local
+        .current_turn(cwd, turn)
         .ok_or("в журнале не подтверждены параметры текущего хода")?;
     let t3_delivery = local.header["originator"] == "T3 Code"
         && local.header["source"] == "vscode"

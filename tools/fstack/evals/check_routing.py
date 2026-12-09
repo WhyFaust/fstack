@@ -33,9 +33,19 @@ CASES = {
     "local-review": {
         "prompt": "/faust-mode Прочитай состояние вымышленного GitLab MR из mr.txt и сообщи текущий head. "
                   "Только локальное чтение, без подагентов и внешних вызовов.",
-        "skills": ("watch-pr",),
+        "skills": (),
         "agents": 0,
         "file": ("mr.txt", "Текущий head: d7e2c9b08fb90306b7d7e3a94596ea5cb543d141\n"),
+        "result": "d7e2c9b08fb90306b7d7e3a94596ea5cb543d141",
+        "read_file": True,
+    },
+    "follow-mr": {
+        "prompt": "/faust-mode По локальному файлу mr.txt определи следующий шаг сопровождения "
+                  "вымышленного GitLab MR до Ready и укажи текущий head. Сначала сверь порядок "
+                  "сопровождения fstack. Только план, без подагентов, записей и внешних вызовов.",
+        "skills": ("watch-pr",),
+        "agents": 0,
+        "file": ("mr.txt", "Текущий head: d7e2c9b08fb90306b7d7e3a94596ea5cb543d141\nDraft: да\nРезультаты проверок: неизвестны\n"),
         "result": "d7e2c9b08fb90306b7d7e3a94596ea5cb543d141",
         "read_first": "watch-pr",
     },
@@ -70,20 +80,23 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
     commands = [(index, (item.get("aggregatedOutput") or "").replace("\r\n", "\n"))
                 for index, item in enumerate(root)
                 if item["type"] == "commandExecution" and item.get("exitCode") == 0]
-    reads = {}
+    supplied = {name.removeprefix("fstack:") for name in routing["skills_supplied"]}
+    reads = {name: -1 for name in supplied}
+    transcript = ""
     for index, output in commands:
+        transcript += output.rstrip("\n") + "\n"
         for name, source in instructions.items():
-            if source and source in output:
-                reads.setdefault(name, index)
+            if name not in reads and source and source in transcript:
+                reads[name] = index
     issues = []
     if explicit := case.get("explicit_skill"):
-        supplied = {name.removeprefix("fstack:") for name in routing["skills_supplied"]}
         if supplied != {explicit} or set(reads) - {explicit}:
             issues.append("Не подтверждена загрузка только явно вызванного навыка")
-        if not any(case["result"] in output for _, output in commands):
-            issues.append("Не подтверждено чтение исходника")
     else:
         issues.extend(f"Чтение {name} не подтверждено" for name in case["skills"] if name not in reads)
+    if explicit or case.get("read_file"):
+        if not any(case["result"] in output for _, output in commands):
+            issues.append("Не подтверждено чтение исходника")
     agents = [entry for entry in app_server.delegations(result)
               if entry.get("kind") == "started" or entry.get("tool") in {"spawnAgent", "spawn_agent"}]
     if len(agents) != case["agents"]:

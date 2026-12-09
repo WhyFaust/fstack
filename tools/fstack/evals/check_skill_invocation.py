@@ -20,11 +20,11 @@ from app_server import Server, environment, trust_fixture_hooks
 
 def check_mr_route(instruction: str, coordinator: Path, watch_pr: Path, merge: Path) -> None:
     route = re.search(
-        r"До первого чтения или записи по GitLab MR[^.]*?открой\s+"
+        r"Перед сопровождением или записью по GitLab MR[^.]*?открой\s+"
         r"\[\$fstack:watch-pr\]\(([^)]+)\)", instruction,
     )
     if not route or (coordinator.parent / route[1]).resolve() != watch_pr:
-        raise RuntimeError("В инструкции координатора нет перехода к установленному watch-pr до первого обращения к MR")
+        raise RuntimeError("В инструкции координатора нет перехода к установленному watch-pr до сопровождения или записи")
     watch_instruction = watch_pr.read_text(encoding="utf-8")
     for label, action in [("approval", "одобрения"), ("merge", "слияния")]:
         link = re.search(rf"\[{label}\]\(([^)#]+)(?:#[^)]+)?\)", watch_instruction)
@@ -120,7 +120,7 @@ def catalog_signals(root: Path, entries: dict[str, Path]) -> dict[str, str]:
     return signals
 
 
-def check_hook_context(texts: list[str], root: Path, signals: dict[str, str], *, active: bool, index: bool):
+def check_hook_context(texts: list[str], root: Path, signals: dict[str, str], *, active: bool):
     context = "\n".join(texts)
     mode = "В этом чате включён faust-mode" if active else "Faust-mode выключен."
     if mode not in context:
@@ -130,9 +130,8 @@ def check_hook_context(texts: list[str], root: Path, signals: dict[str, str], *,
     if active and (str(root / "skills/route/SKILL.md") not in context or str(root / "docs/skills.md") not in context):
         raise RuntimeError("Активный хук не передал установленные пути маршрутизатора и каталога")
     for name, signal in signals.items():
-        count = context.count(f"{name} — {signal}")
-        if count != int(index):
-            raise RuntimeError(f"Сигнал {name!r} встречается {count} раз, ожидалось {int(index)}")
+        if f"{name} — {signal}" in context:
+            raise RuntimeError(f"Хук передал строку каталога {name!r} вместе со ссылкой")
 
 
 def cold_marketplace(package: Path, scratch: Path, *, stub: bool) -> tuple[Path, Path | None]:
@@ -149,14 +148,26 @@ def cold_marketplace(package: Path, scratch: Path, *, stub: bool) -> tuple[Path,
     curl.write_text(r"""#!/bin/sh
 set -eu
 root=${0%/*}
-while [ "${1#https://}" = "$1" ]; do shift; done
-case "$1" in
-    *.sha256)
-        name=${1##*/}
-        printf '%s  %s\n' "$(cat "$root/sha256")" "${name%.sha256}" > "$3"
-        ;;
-    *) sleep 8; cp "$root/binary" "$3" ;;
-esac
+if [ "${3:-}" = --version ]; then exit 0; fi
+[ "${2:-}" = --parallel ]
+[ "${3:-}" = --fail-early ]
+transfer() {
+    while [ "${1#https://}" = "$1" ]; do shift; done
+    case "$1" in
+        *.sha256)
+            sleep 2
+            name=${1##*/}
+            printf '%s  %s\n' "$(cat "$root/sha256")" "${name%.sha256}" > "$3"
+            ;;
+        *) sleep 8; cp "$root/binary" "$3" ;;
+    esac
+}
+transfer "$@" &
+checksum=$!
+while [ "$1" != --next ]; do shift; done
+shift
+transfer "$@"
+wait "$checksum"
 """, encoding="utf-8")
     curl.chmod(0o700)
     return market, transport
@@ -248,9 +259,9 @@ stream_max_retries = 0
                 opened = time.monotonic()
                 texts = turn_texts(server, provider, cold, "/faust-mode")
                 ready = time.monotonic()
-                check_hook_context(texts, root, signals, active=True, index=True)
+                check_hook_context(texts, root, signals, active=True)
                 texts = turn_texts(server, provider, cold, "Продолжи первый чат.")
-                check_hook_context(texts, root, signals, active=True, index=False)
+                check_hook_context(texts, root, signals, active=True)
                 if measure_cold:
                     return {"open_seconds": opened - opening, "ready_seconds": ready - opening,
                             "package_version": installed["version"], "client": run("--version").strip(),
@@ -296,34 +307,34 @@ stream_max_retries = 0
                     check_mr_route(instruction, entries[selected], entries["fstack:watch-pr"], entries["fstack:merge"])
                 else:
                     try:
-                        check_hook_context(texts, root, signals, active=False, index=False)
+                        check_hook_context(texts, root, signals, active=False)
                     except RuntimeError as exc:
                         raise RuntimeError(f"Запрос {prompt!r}: {exc}") from exc
 
             quoted = "Объясни пример команды в документации: `$fstack:why`."
             texts = turn_texts(server, provider, start_thread(server, workspace), quoted)
-            check_hook_context(texts, root, signals, active=False, index=False)
+            check_hook_context(texts, root, signals, active=False)
             for name, source in sources.items():
                 if any(source in text for text in texts):
                     check_quote_guard(name, source)
 
             thread_id = start_thread(server, workspace)
             texts = turn_texts(server, provider, thread_id, "/faust-mode Разберись, почему выбрали этот формат.")
-            check_hook_context(texts, root, signals, active=True, index=True)
+            check_hook_context(texts, root, signals, active=True)
             texts = turn_texts(server, provider, start_thread(server, workspace), "Новый вопрос по проекту.")
-            check_hook_context(texts, root, signals, active=False, index=False)
+            check_hook_context(texts, root, signals, active=False)
             for prompt, active in [
                 ("Теперь проверь обновлённую инструкцию.", True),
                 ("/faust-mode-off", False),
                 ("Продолжи обычный разговор.", False),
             ]:
                 texts = turn_texts(server, provider, thread_id, prompt)
-                check_hook_context(texts, root, signals, active=active, index=False)
+                check_hook_context(texts, root, signals, active=active)
 
             manual_thread = start_thread(server, workspace, ephemeral=False)
             texts = turn_texts(server, provider, manual_thread,
                                "Проверь ручной режим на высокой глубине.", effort="ultra")
-            check_hook_context(texts, root, signals, active=False, index=False)
+            check_hook_context(texts, root, signals, active=False)
 
             runtime = package / "bin" / ("fstack.exe" if os.name == "nt" else "fstack")
 
@@ -338,26 +349,26 @@ stream_max_retries = 0
             if mode_default() != "manual" or mode_default("always") != "always" or mode_default() != "always":
                 raise RuntimeError("Записанная настройка автовключения не читается из профиля")
             profile_thread = start_thread(server, workspace, ephemeral=False)
-            for prompt, active, index in [
-                ("Проверь проект без ручной команды.", True, False),
+            for prompt, active, profile in [
+                ("Проверь проект без ручной команды.", True, True),
                 ("/faust-mode-off", False, False),
                 ("Продолжи без координатора.", False, False),
-                ("/faust-mode", True, True),
+                ("/faust-mode", True, False),
             ]:
                 texts = turn_texts(server, provider, profile_thread, prompt, effort="medium")
-                check_hook_context(texts, root, signals, active=active, index=index)
-                if active and not index and not any("по настройке профиля" in text for text in texts):
+                check_hook_context(texts, root, signals, active=active)
+                if profile != any("по настройке профиля" in text for text in texts):
                     raise RuntimeError("Хук не указал настройку профиля как источник включения")
             neighbor = start_thread(server, workspace, ephemeral=False)
             texts = turn_texts(server, provider, neighbor, "Начни новый рабочий чат.", effort="medium")
-            check_hook_context(texts, root, signals, active=True, index=False)
+            check_hook_context(texts, root, signals, active=True)
             texts = turn_texts(server, provider, start_thread(server, workspace),
                                "Проверь временный чат с автовключением.", effort="medium")
-            check_hook_context(texts, root, signals, active=False, index=False)
+            check_hook_context(texts, root, signals, active=False)
             if mode_default("manual") != "manual" or mode_default() != "manual":
                 raise RuntimeError("Возврат к ручному режиму не сохранён")
             texts = turn_texts(server, provider, neighbor, "Продолжи в ручном режиме.", effort="medium")
-            check_hook_context(texts, root, signals, active=False, index=False)
+            check_hook_context(texts, root, signals, active=False)
         except (RuntimeError, TimeoutError):
             phases = home / "windows-hook.log"
             if os.name == "nt":
@@ -375,7 +386,7 @@ stream_max_retries = 0
             provider.shutdown()
             thread.join()
     print(f"{run('--version').strip()}: проверены прямые вызовы всех {len(sources)} навыков, "
-          "обычный запрос, разбор имён и цитаты, индекс, ручное переключение, глубина и настройка профиля.")
+          "обычный запрос, разбор имён и цитаты, пути к методам, ручное переключение, глубина и настройка профиля.")
 
 
 if __name__ == "__main__":

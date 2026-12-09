@@ -179,6 +179,28 @@ impl Runtime {
 }
 
 #[test]
+fn oversized_prompt_warns_without_overwriting_chat_mode() {
+    let runtime = Runtime::new();
+    let submit = |prompt: String| {
+        let payload = json!({"hook_event_name":"UserPromptSubmit","session_id":"test-session",
+            "turn_id":"test-turn","cwd":runtime.project,"prompt":prompt});
+        runtime.json(&["hook", "UserPromptSubmit"], Some(payload))
+    };
+    let context = |result: Value| {
+        result["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(context(submit("/faust-mode".into())).contains("включён"));
+    let large = submit(format!("/faust-mode-off\n{}", "x".repeat(2_097_152)));
+    assert!(large["systemMessage"].as_str().unwrap().contains("2 МиБ"));
+    assert!(large.get("hookSpecificOutput").is_none());
+    assert!(context(submit("Продолжи".into())).contains("включён"));
+    assert!(context(submit("/faust-mode-off".into())).contains("выключен"));
+}
+
+#[test]
 fn explicit_profile_and_cache_work_without_a_home_directory() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -354,7 +376,8 @@ fn relocated_native_package_runs_without_python_cargo_or_path_tools() {
             .to_str()
             .unwrap()
     ));
-    assert!(context.contains("model-check —"));
+    assert!(context.contains(runtime.root.join("docs/skills.md").to_str().unwrap()));
+    assert_eq!(context.lines().count(), 1);
     assert!(!runtime.codex_home.join("fstack/memory").exists());
 }
 
@@ -493,14 +516,14 @@ fn prompt_hook_reports_cold_runtime_and_accepts_activation_after_installation() 
             .as_str()
             .unwrap();
         assert!(context.contains(skill.to_str().unwrap()));
-        assert_eq!(context.contains(description), turn == "retry");
+        assert!(context.contains(catalog.to_str().unwrap()));
+        assert!(!context.contains(description));
     }
     fs::remove_file(&catalog).unwrap();
     let result = prompt("missing-catalog", "/faust-mode");
     let context = result["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    assert!(context.contains("Хук не смог прочитать индекс"));
     assert!(context.contains(catalog.to_str().unwrap()));
 }
 
@@ -520,21 +543,33 @@ fn launcher_verifies_the_selected_release_asset_before_installing() {
             .arg(r#"
                 $curl = [IO.Path]::Combine($env:SystemRoot, 'System32', 'curl.exe')
                 Set-Item -LiteralPath ('function:' + $curl) -Value {
-                    $path = $args[-1]
-                    $checksum = $path.EndsWith('.sha256')
-                    $time = if ($env:FSTACK_TEST_OPERATION -eq '-PrepareSession') {
-                        if ($checksum) { '3' } else { '10' }
-                    } else {
-                        if ($checksum) { '10' } else { '45' }
-                    }
-                    if ($args[[array]::IndexOf($args, '--max-time') + 1] -ne $time) {
-                        throw 'Unexpected download budget'
-                    }
-                    $content = if ($checksum) {
-                        $env:FSTACK_TEST_DIGEST + '  ' + [IO.Path]::GetFileNameWithoutExtension($path)
-                    } else { 'fixture runtime' }
-                    [IO.File]::WriteAllText($path, $content)
                     $global:LASTEXITCODE = 0
+                    if ($args -contains '--version') {
+                        if ($env:FSTACK_TEST_OPERATION -eq '-PrepareSession') { 'curl 8.5.0 (Windows)' }
+                        else { 'curl 7.65.0 (Windows)' }
+                        return
+                    }
+                    $prepare = $env:FSTACK_TEST_OPERATION -eq '-PrepareSession'
+                    if ($prepare -ne ($args -contains '--parallel')) { throw 'Unexpected transport mode' }
+                    if ($prepare -and !$args.Contains('--fail-early')) { throw 'Expected fail-early' }
+                    $timeouts = @()
+                    for ($i = 0; $i -lt $args.Count; $i++) {
+                        if ($args[$i] -eq '--max-time') { $timeouts += $args[$i + 1] }
+                        if ($args[$i] -ne '--output') { continue }
+                        $path = $args[$i + 1]
+                        $checksum = $path.EndsWith('.sha256')
+                        $time = if ($prepare) {
+                            if ($checksum) { '3' } else { '10' }
+                        } else {
+                            if ($checksum) { '10' } else { '45' }
+                        }
+                        if ($timeouts[-1] -ne $time) { throw 'Unexpected download budget' }
+                        $content = if ($checksum) {
+                            $env:FSTACK_TEST_DIGEST + '  ' + [IO.Path]::GetFileNameWithoutExtension($path)
+                        } else { 'fixture runtime' }
+                        [IO.File]::WriteAllText($path, $content)
+                    }
+                    if ($prepare -and $timeouts.Count -ne 2) { throw 'Expected both transfers' }
                 }
                 $PSModuleAutoLoadingPreference = 'None'
                 $launcher = [IO.Path]::Combine($env:PLUGIN_ROOT, 'launchers', 'fstack.ps1')

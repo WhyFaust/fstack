@@ -42,6 +42,21 @@ def recorded_result() -> dict:
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_current_report_requires_no_inline_catalog_and_legacy_report_still_loads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "benchmark.json"
+            result = recorded_result()
+            path.write_text(json.dumps(result), encoding="utf-8")
+            self.assertEqual(read_result(path)["schema"], 2)
+            result["schema"] = 3
+            path.write_text(json.dumps(result), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                read_result(path)
+            for response in result["results"]["explicit_activation"]["responses"]:
+                response["index_entries"] = 0
+            path.write_text(json.dumps(result), encoding="utf-8")
+            self.assertEqual(read_result(path)["schema"], 3)
+
     def test_paths_have_platform_independent_order(self):
         names = ["skills/a/SKILL.md", "skills/a/agents/openai.yaml", "skills/a/assets/icon.png"]
         expected = hashlib.sha256(b"".join(name.encode() + b"\0sample\0" for name in names)).hexdigest()

@@ -73,10 +73,14 @@ install_runtime() {
         checksum_timeout=3
         binary_timeout=10
     fi
-    curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-        --connect-timeout 10 --max-time "$checksum_timeout" "$url.sha256" --output "$staging/fstack.sha256"
-    curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-        --connect-timeout 10 --max-time "$binary_timeout" "$url" --output "$staging/fstack"
+    set -- --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --connect-timeout 10
+    if curl -q --parallel --version >/dev/null 2>&1; then
+        curl -q --parallel --fail-early "$@" --max-time "$checksum_timeout" "$url.sha256" --output "$staging/fstack.sha256" \
+            --next "$@" --max-time "$binary_timeout" "$url" --output "$staging/fstack"
+    else
+        curl -q "$@" --max-time "$checksum_timeout" "$url.sha256" --output "$staging/fstack.sha256"
+        curl -q "$@" --max-time "$binary_timeout" "$url" --output "$staging/fstack"
+    fi
     if command -v sha256sum >/dev/null 2>&1; then
         digest=$(sha256sum < "$staging/fstack")
     else

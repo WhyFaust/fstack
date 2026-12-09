@@ -7,6 +7,7 @@ import datetime as dt
 import difflib
 import json
 import itertools
+import math
 import os
 from pathlib import Path
 import random
@@ -92,6 +93,12 @@ def check_plan(plan: dict, bank: Path) -> None:
         raise ValueError("Повтор ID варианта")
     if not 1 <= plan["repetitions"] <= 100 or not 30 <= plan["timeout_seconds"] <= 7200:
         raise ValueError("Некорректный лимит повторов или времени")
+    if "efficiency" in plan:
+        objective = plan["efficiency"]
+        percent = objective.get("minimum_percent") if isinstance(objective, dict) else None
+        if (type(percent) not in (int, float) or not math.isfinite(percent)
+                or not 0 < percent < 100 or objective.get("metric") not in {"seconds", "tokens"}):
+            raise ValueError("Укажите метрику экономии и порог больше 0 и меньше 100 процентов")
     for variant in plan["variants"]:
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", variant["id"]):
             raise ValueError("Недопустимый ID варианта")
@@ -254,7 +261,7 @@ def execute(args):
                                                     plan["model"], plan["effort"], plan["timeout_seconds"]))
                 except (app_server.ClientError, OSError) as exc:
                     result.update(status="environment_error", error=str(exc))
-                if result["status"] == "completed":
+                if result["status"] == "completed" or (result["status"] == "timeout" and result.get("thread_id")):
                     patch = diff(before, work)
                     (target / "change.patch").write_text(patch, encoding="utf-8")
                     shutil.copytree(work, target / "artifact", ignore=shutil.ignore_patterns("__pycache__"))
@@ -264,6 +271,7 @@ def execute(args):
                         write(target / "result.json", result)
                         break
                     result["patch_sha256"] = corpus.digest(patch)
+                if result["status"] == "completed":
                     # Отдельный снимок; тесты не меняют артефакт решателя.
                     checked = temp / "checked"
                     shutil.copytree(target / "artifact", checked)
@@ -318,7 +326,7 @@ def assess(args, plan: dict, evidence: dict, sources: dict[str, Path], artifact_
             value = app_server.run(args.codex, home, work,
                 "Оцени evidence.json. Исходный код в input, результаты в A и B.", JUDGE,
                 args.model, args.effort, plan["timeout_seconds"])
-        if value["status"] == "completed":
+        if value["status"] == "completed" or (value["status"] == "timeout" and "artifact_sha256" in value):
             try:
                 verdict = json.loads(value["final"])
                 if not valid_judgment(verdict, evidence["criteria"]):
@@ -516,6 +524,8 @@ def report(args):
     summary = {"schema_version": 1, "stale": stale, "plan_sha256": corpus.digest(plan),
                "variants": rows, "decisions": decisions, "judgments": len(judgments), "calibrated": calibrated,
                "invalid_artifacts": invalid_artifacts,
+               "reported_blockers": [{"attempt": attempt_id(r), "text": r["reported_blocker"]}
+                                     for r in results if r.get("reported_blocker")],
                "missing_runs": sum(x["status"] == "not_run" for x in results)}
     write(root / "report.json", summary)
     table = ["# Результат эксперимента", "", plan["hypothesis"], "", "| Вариант | План | Завершены | Проверка пройдена | Ошибка решения | Неполные | Секунды |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
@@ -524,6 +534,8 @@ def report(args):
     table += ["", "Устарел: " + ("да" if stale else "нет"), ""]
     for decision in decisions:
         table.append(f'{decision["comparator"]} → {decision["variant"]}: **{decision["decision"]}**. {decision["reason"]}.')
+        if efficiency := decision.get("efficiency"):
+            table.append(f'  Цель экономии {efficiency["minimum_percent"]:g}% по метрике `{efficiency["metric"]}`. Парные замеры в report.json.')
     table += ["", "Это рекомендация для данного корпуса. Она не сливает PR и не меняет профиль.",
               "Ошибки среды и пропуски не считаются проигрышами. Наблюдаемые токены и параметры подагентов находятся в report.json; отсутствие метаданных означает неизвестное значение."]
     (root / "REPORT.md").write_text("\n".join(table) + "\n", encoding="utf-8")
@@ -551,6 +563,8 @@ def main():
     init.add_argument("--model", required=True)
     init.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max", "ultra"], required=True)
     init.add_argument("--timeout-seconds", type=int, default=600)
+    init.add_argument("--efficiency-metric", choices=["seconds", "tokens"])
+    init.add_argument("--min-efficiency-percent", type=float)
     for name in ("run", "judge", "calibrate", "report"):
         sub = commands.add_parser(name)
         sub.add_argument("--plan", type=Path, required=True)
@@ -590,6 +604,8 @@ def main():
                              {"id": "candidate", "ref": corpus.resolve(args.repo, args.candidate)}]}
         if args.alternative:
             data["variants"].append({"id": "alternative", "ref": None if args.alternative == "none" else corpus.resolve(args.repo, args.alternative)})
+        if args.efficiency_metric is not None or args.min_efficiency_percent is not None:
+            data["efficiency"] = {"metric": args.efficiency_metric, "minimum_percent": args.min_efficiency_percent}
         check_plan(data, args.bank)
         write(args.output, data)
         args.plan = args.output

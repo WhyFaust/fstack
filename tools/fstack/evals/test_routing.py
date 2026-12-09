@@ -18,15 +18,25 @@ class RoutingTests(unittest.TestCase):
         return {"type": "commandExecution", "exitCode": code, "aggregatedOutput": output}
 
     def test_review_requires_successful_skill_read_before_mr_snapshot(self):
-        case = CASES["local-review"]
-        sources = {"watch-pr": "Инструкция проверки MR"}
+        case = CASES["follow-mr"]
+        sources = {"watch-pr": "Инструкция проверки MR\nУсловия Ready"}
         skill = self.command(sources["watch-pr"])
         mr = self.command(case["file"][1])
         result = {"final": case["result"]}
         self.assertEqual(grade(case, self.observation(skill, mr, **result), sources), [])
+        first, second = [self.command(line) for line in sources["watch-pr"].splitlines()]
+        self.assertEqual(grade(case, self.observation(first, second, mr, **result), sources), [])
+        self.assertEqual(grade(case, self.observation(mr, supplied=("fstack:watch-pr",), **result), sources), [])
+        self.assertTrue(grade(case, self.observation(first, mr, second, **result), sources))
         self.assertTrue(grade(case, self.observation(mr, skill, **result), sources))
         failed_skill = self.command(sources["watch-pr"], code=1)
         self.assertTrue(grade(case, self.observation(failed_skill, mr, **result), sources))
+
+    def test_local_mr_read_requires_evidence_without_a_skill_read(self):
+        case = CASES["local-review"]
+        observed = self.observation(self.command(case["file"][1]), final=case["result"])
+        self.assertEqual(grade(case, observed, {}), [])
+        self.assertTrue(grade(case, self.observation(final=case["result"]), {}))
 
     def test_citation_control_and_delegation_count_actual_actions(self):
         agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker"}

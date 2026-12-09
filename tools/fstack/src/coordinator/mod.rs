@@ -185,6 +185,19 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
     } else {
         None
     };
+    let command = (event == "UserPromptSubmit")
+        .then(|| payload["prompt"].as_str().and_then(mode_command))
+        .flatten();
+    let previous = previous_chat_mode(state, cwd, session, command)?;
+    let profile_auto = event == "UserPromptSubmit"
+        && command.is_none()
+        && previous.is_none()
+        && profile_auto_enabled(state)?;
+    if event == "UserPromptSubmit"
+        && (command == Some(false) || command.is_none() && previous == Some(ManualChoice::Disabled))
+    {
+        return Ok(extra(event, INACTIVE.into()));
+    }
     let (recorded, journal_problem) =
         match codex_task::current(&state.profile, payload, cwd, session, turn) {
             Ok(recorded) => (recorded, None),
@@ -194,14 +207,6 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
         || recorded
             .as_ref()
             .is_some_and(|turn| turn.mode == codex_task::Mode::Plan);
-    let command = (event == "UserPromptSubmit")
-        .then(|| payload["prompt"].as_str().and_then(mode_command))
-        .flatten();
-    let previous = previous_chat_mode(state, cwd, session, command)?;
-    let profile_auto = event == "UserPromptSubmit"
-        && command.is_none()
-        && previous.is_none()
-        && profile_auto_enabled(state)?;
     let context = if event == "SessionStart" {
         if previous == Some(ManualChoice::Enabled) {
             activation(package, plan, Activation::Restore)
@@ -267,6 +272,9 @@ pub fn run(arguments: &[OsString], package: &Path) -> Result<()> {
                 output
             })
         }
+        Err(_) if event == "UserPromptSubmit" => json!({
+            "systemMessage": "fstack не обработал запрос: данные хука некорректны или превышают лимит 2 МиБ. Режим чата не изменён. Для переключения отправьте команду отдельным сообщением."
+        }),
         Err(_) => json!({}),
     };
     println!("{output}");
@@ -331,17 +339,6 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
     );
     if plan {
         text.push_str(" Клиент в нативном Plan Mode. Подготовь план в формате клиента.");
-    }
-    if !matches!(state, Activation::Continue | Activation::Profile) {
-        match crate::package::skill_index(package) {
-            Ok(index) => {
-                text.push('\n');
-                text.push_str(&index);
-            }
-            Err(_) => text.push_str(
-                " Хук не смог прочитать индекс. Проверь файл каталога по указанному пути.",
-            ),
-        }
     }
     text
 }

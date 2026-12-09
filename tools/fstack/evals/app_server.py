@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -294,6 +295,13 @@ def run(executable: str, home: Path, workspace: Path, prompt: str, instructions:
         model: str, effort: str, timeout: int, *, capture_routing: bool = False) -> dict:
     start = time.monotonic()
     deadline = start + timeout
+    deadline_utc = datetime.now(timezone.utc) + timedelta(seconds=timeout)
+    instructions = "\n".join(filter(None, (instructions, (
+        f"Раннер ограничивает запуск {timeout} с от старта клиента. Срок остановки "
+        f"{deadline_utc.isoformat(timespec='seconds')}. Учитывай оставшееся время. "
+        "При внешней блокировке начни отдельную строку с «Блокировка среды:» и укажи "
+        "наблюдение и шаг для продолжения. Укажи только данные, нужные для диагностики."
+    ))))
     result = {"status": "environment_error", "requested_model": model, "requested_effort": effort,
               "usage": {}, "reroutes": [], "items": [], "errors": [], "final": ""}
     server = Server(executable, home, workspace)
@@ -355,10 +363,19 @@ def run(executable: str, home: Path, workspace: Path, prompt: str, instructions:
         if thread_id and turn_id:
             with contextlib.suppress(Exception):
                 server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, time.monotonic() + 5)
+        for message in server.pending:
+            observe(result, message)
+        replies = [entry["item"]["text"] for entry in result["items"]
+                   if entry["threadId"] == thread_id and entry["item"]["type"] == "agentMessage"]
+        if replies:
+            result["partial_answer"] = replies[-1]
     except (ClientError, OSError, KeyError, ValueError) as exc:
         result["error"] = str(exc)
         result["status"] = "environment_error"
     finally:
         server.close()
         result["elapsed_seconds"] = round(time.monotonic() - start, 3)
+    reply = result.get("partial_answer") or result["final"]
+    if blocker := re.search(r"(?m)^Блокировка среды:[ \t]*([^\r\n]{1,512})(?:[^\r\n]*)$", reply):
+        result["reported_blocker"] = blocker[1].strip()
     return result

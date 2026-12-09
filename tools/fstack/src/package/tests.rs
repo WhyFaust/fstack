@@ -550,10 +550,7 @@ fn complete_package_rejects_broken_release_contracts() {
             .last()
             .unwrap()
             .clone();
-        handler
-            .as_object_mut()
-            .unwrap()
-            .remove("additionalContextLimit");
+        handler["additionalContextLimit"] = json!(0);
         assert!(check_hook_command(event, &handler)
             .unwrap_err()
             .contains("additionalContextLimit"));
