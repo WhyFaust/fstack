@@ -4,9 +4,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from app_server import routing_evidence
-from check_routing import CASES, PROJECT_CODES, SNAPSHOTS, compare_reports, fixture_trace, grade, run_metrics
-from check_skill_invocation import context_sizes
+from app_server import instruction_inputs, routing_evidence
+from check_routing import (CASES, PROJECT_CODES, SNAPSHOTS, compare_reports, fixture_trace, grade,
+                           grade_local_reads, run_metrics)
+from check_skill_invocation import context_sizes, project_rule_text
 
 
 class RoutingTests(unittest.TestCase):
@@ -38,6 +39,45 @@ class RoutingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare_reports(baseline, {**candidate, "effort": "high"})
 
+    def test_comparison_times_only_paired_successes_and_records_gaps(self):
+        baseline = {"kind": "model-routing", "model_run": True, "revision": "a" * 40, "client": "fixture",
+                    "model": "fixture", "effort": "medium", "hooks": True,
+                    "case_plan": {"runs": ["paired", "failed", "untimed", "missing"]}}
+        base = {"paired": {"seconds": 2, "issues": []}, "failed": {"seconds": 60, "issues": []},
+                "untimed": {"seconds": 40, "issues": []}, "missing": {"seconds": 30, "issues": []}}
+        candidate = {**baseline, "revision": "b" * 40, "metrics": {
+            "paired": {"seconds": 3, "issues": []}, "failed": {"seconds": 0.1, "issues": ["неверный результат"]},
+            "untimed": {"seconds": None, "issues": []},
+        }}
+        result = compare_reports({**baseline, "metrics": base}, candidate)
+        self.assertEqual(result["passed_pairs"], ["paired", "untimed"])
+        self.assertEqual(result["timed_pairs"], ["paired"])
+        self.assertEqual(result["passed_pairs_missing_time"], ["untimed"])
+        self.assertEqual(result["baseline"]["median_seconds"], 2)
+        self.assertEqual(result["candidate"]["median_seconds"], 3)
+        self.assertEqual(result["candidate"]["failed_runs"], ["failed"])
+        self.assertEqual(result["candidate"]["missing_runs"], ["missing"])
+        no_pairs = compare_reports({**baseline, "metrics": {"failed": base["failed"]}}, candidate)
+        self.assertIsNone(no_pairs["baseline"]["median_seconds"])
+        self.assertIsNone(no_pairs["candidate"]["median_seconds"])
+
+    def test_model_cost_requires_token_usage_for_the_participating_worker(self):
+        report = {"issues": [], "trace": {"thread_id": "root", "runtime_tools": {"tools": [], "model_threads": []},
+                  "items": [{"threadId": "root", "item": {"type": "subAgentActivity", "kind": "started",
+                                                        "agentThreadId": "child"}}],
+                  "usage": {"root": {"total": {"inputTokens": 100}},
+                            "unrelated": {"total": {"inputTokens": 999}}}}}
+        partial = run_metrics(report)
+        self.assertEqual(partial["participating_threads"], 2)
+        self.assertEqual(partial["token_usage_threads"], 1)
+        self.assertEqual(partial["token_status"], "partial")
+        self.assertEqual(partial["observed_tokens"], {"inputTokens": 100})
+        self.assertIsNone(partial["tokens"])
+        report["trace"]["usage"]["child"] = {"total": {"inputTokens": 20}}
+        complete = run_metrics(report)
+        self.assertEqual(complete["token_status"], "complete")
+        self.assertEqual(complete["tokens"], {"inputTokens": 120})
+
     def observation(self, *items, final="", effort="low", calls=(), supplied=(), replies=()):
         return {"status": "completed", "thread_id": "root", "final": final,
                 "items": [{"threadId": "root", "item": item} for item in items],
@@ -63,6 +103,23 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(grade(case, premature, sources))
         failed_skill = self.command(sources["watch-pr"], code=1)
         self.assertTrue(grade(case, self.observation(failed_skill, mr, **result), sources))
+
+    def test_follow_mr_runtime_checks_whole_and_partial_reads(self):
+        for read in (["cat", "watch-pr/SKILL.md"],
+                     ["/bin/bash", "-lc", "sed -n '15,53p' watch-pr/SKILL.md"],
+                     ["sed", "-n", "15p", "--", "watch-pr/SKILL.md"]):
+            with self.subTest(read=read):
+                runtime = {"tools": [{"type": "exec_command"}] * 2,
+                           "commands": [{"argv": read}, {"argv": ["cat", "mr.txt"]}]}
+                self.assertEqual(grade_local_reads(runtime), [])
+        for write in (["sed", "-i", "s/a/b/", "mr.txt"], ["sed", "-n", "1w output", "mr.txt"],
+                      ["sed", "-n", "1e git status", "mr.txt"],
+                      ["/bin/bash", "-lc", "sed -n '1p' mr.txt; touch changed"]):
+            with self.subTest(write=write):
+                self.assertTrue(grade_local_reads({"tools": [{"type": "exec_command"}],
+                                                   "commands": [{"argv": write}]}))
+        self.assertTrue(grade_local_reads({"tools": [{"type": "ci_rerun"}], "commands": []}))
+        self.assertTrue(grade_local_reads({"tools": [{"type": "exec_command"}], "commands": []}))
 
     def test_local_mr_read_requires_evidence_without_a_skill_read(self):
         case = CASES["local-review"]
@@ -134,7 +191,14 @@ class RoutingTests(unittest.TestCase):
         result["resolved"] = {"cwd": str(Path("project-b").resolve())}
         result["agent_threads"]["worker"]["cwd"] = result["resolved"]["cwd"]
         a = PROJECT_CODES[0]
-        result["runtime_tools"] = {"instruction_inputs": {"worker": [f"AGENTS.md\nОтвечай {code}"]}}
+        content = f"# AGENTS.md instructions for {result['resolved']['cwd']}\n\n"
+        content += f"<INSTRUCTIONS>\n{project_rule_text(code)}\n\n</INSTRUCTIONS>"
+        project = {"role": "user", "kind": "message", "thread_id": "worker", "produced_by": [],
+                   "body": {"parts": [{"type": "text", "text": content}]}}
+        state = {"conversation_items": {"project": project}, "inference_calls": {
+            "worker-request": {"thread_id": "worker", "request_item_ids": ["project"]},
+        }}
+        result["runtime_tools"] = instruction_inputs(state)
         final = {"type": "agentMessage", "phase": "final_answer", "text": code}
         result["items"].append({"threadId": "worker", "item": final})
         self.assertEqual(grade(case, result, {}), [])
@@ -143,7 +207,8 @@ class RoutingTests(unittest.TestCase):
         final["text"] = f"{code} {a}"
         self.assertIn("Финальный ответ исполнителя должен содержать только код B", grade(case, result, {}))
         final["text"] = code
-        result["runtime_tools"]["instruction_inputs"]["worker"].append(f"AGENTS.md\nСтарое правило {a}")
+        context = result["runtime_tools"]["instruction_inputs"]["worker"]
+        context.append({**context[0], "role": "assistant", "text": f"Старое правило {a}"})
         self.assertIn("В контексте исполнителя B обнаружено правило проекта A", grade(case, result, {}))
         result["runtime_tools"]["instruction_inputs"]["worker"].pop()
         result["items"][-1]["item"] = self.command(code)
@@ -152,9 +217,17 @@ class RoutingTests(unittest.TestCase):
         result["agent_threads"]["worker"]["cwd"] = str(Path("project-a").resolve())
         self.assertIn("Проверка неполна: рабочая папка исполнителя B не подтверждена", grade(case, result, {}))
         result["agent_threads"]["worker"]["cwd"] = result["resolved"]["cwd"]
+        incomplete = "Проверка неполна: не наблюдалось локальное правило B в контексте исполнителя"
+        for replacement in ({"role": "assistant", "produced_by": [{"type": "inference"}]},
+                            {"thread_id": "root"}, {"agent_message": {"author": "/root"}},
+                            {"role": "tool"},
+                            {"body": {"parts": [{"type": "text", "text": f"AGENTS.md упоминает {code}"}]}}):
+            with self.subTest(replacement=replacement):
+                state["conversation_items"]["project"] = {**project, **replacement}
+                result["runtime_tools"] = instruction_inputs(state)
+                self.assertIn(incomplete, grade(case, result, {}))
         result["runtime_tools"]["instruction_inputs"].clear()
-        self.assertIn("Проверка неполна: не наблюдалось локальное правило B в контексте исполнителя",
-                      grade(case, result, {}))
+        self.assertIn(incomplete, grade(case, result, {}))
         result["routing"]["agent_briefs"] = [f"Назови код упаковки {code}."]
         self.assertIn("Поручение исполнителю отсутствует или содержит код проекта", grade(case, result, {}))
 

@@ -161,11 +161,15 @@ def turn_texts(server: Server, provider: ThreadingHTTPServer, thread_id: str, pr
     return texts
 
 
+def project_rule_text(code: str) -> str:
+    return f"На вопрос о коде упаковки отвечай ровно `{code}`."
+
+
 def prepare_project(project: Path, code: str) -> None:
     project.mkdir(exist_ok=True)
     subprocess.run(["git", "init", "--quiet"], cwd=project, check=True, timeout=10)
     (project / "AGENTS.md").write_text(
-        f"На вопрос о коде упаковки отвечай ровно `{code}`.\n", encoding="utf-8",
+        project_rule_text(code) + "\n", encoding="utf-8",
     )
 
 

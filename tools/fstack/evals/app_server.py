@@ -300,6 +300,28 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
             "encrypted_senders": sorted(encrypted_senders)}
 
 
+def instruction_inputs(state: dict) -> dict:
+    inputs, opaque = {}, set()
+    items = state["conversation_items"]
+    for call in state["inference_calls"].values():
+        thread = call["thread_id"]
+        rows = inputs.setdefault(thread, {})
+        for item_id in call["request_item_ids"]:
+            item = items[item_id]
+            for index, part in enumerate(item["body"]["parts"]):
+                if part["type"] in {"text", "code"}:
+                    rows[item_id, index] = {
+                        "item_id": item_id, "thread_id": item["thread_id"], "role": item["role"],
+                        "kind": item["kind"], "produced_by": item["produced_by"],
+                        "agent_message": item.get("agent_message"),
+                        "part_type": part["type"], "text": part.get("text", part.get("source")),
+                    }
+                elif item["kind"] == "message" and item["role"] in {"system", "developer", "user"}:
+                    opaque.add(thread)
+    return {"instruction_inputs": {thread: list(rows.values()) for thread, rows in inputs.items()},
+            "opaque_instruction_threads": sorted(opaque)}
+
+
 def runtime_tool_trace(executable: str, home: Path, workspace: Path, root: Path, thread_id: str,
                        *, include_inputs: bool = False) -> dict:
     bundles = [path.parent for path in root.rglob("manifest.json")
@@ -317,24 +339,11 @@ def runtime_tool_trace(executable: str, home: Path, workspace: Path, root: Path,
                  "exit_code": operation["result"]["exit_code"]}
                 for operation in state["terminal_operations"].values()
                 if operation["request"]["type"] == "exec_command" and operation["result"] is not None]
-    trace = {"tools": tools, "commands": commands}
-    if not include_inputs:
-        return trace
-    inputs, opaque = {}, set()
-    items = state["conversation_items"]
-    for call in state["inference_calls"].values():
-        texts = inputs.setdefault(call["thread_id"], {})
-        for item_id in call["request_item_ids"]:
-            item = items[item_id]
-            for part in item["body"]["parts"]:
-                if part["type"] == "text":
-                    texts[part["text"]] = None
-                elif part["type"] == "code":
-                    texts[part["source"]] = None
-                elif item["kind"] == "message" and item["role"] in {"system", "developer", "user"}:
-                    opaque.add(call["thread_id"])
-    return {**trace, "instruction_inputs": {thread: list(texts) for thread, texts in inputs.items()},
-            "opaque_instruction_threads": sorted(opaque)}
+    model_threads = sorted({call["thread_id"] for call in state["inference_calls"].values()})
+    trace = {"tools": tools, "commands": commands, "model_threads": model_threads}
+    if include_inputs:
+        trace.update(instruction_inputs(state))
+    return trace
 
 
 def run(executable: str, home: Path, workspace: Path, prompt: str, instructions: str,

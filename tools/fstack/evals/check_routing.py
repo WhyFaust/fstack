@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -12,7 +13,7 @@ import subprocess
 import sys
 
 import app_server
-from check_skill_invocation import PROJECT_CODES, PROJECT_QUESTION, prepare_project
+from check_skill_invocation import PROJECT_CODES, PROJECT_QUESTION, prepare_project, project_rule_text
 from corpus import snapshot
 from evaluate import isolation, temporary_area, write
 
@@ -177,8 +178,10 @@ def read_command(argv: list[str]) -> list[str]:
 
 
 def supporting_read(argv: list[str]) -> bool:
-    if argv[:1] == ["cat"]:
-        files = argv[1:]
+    if argv[:1] == ["cat"] or (
+        len(argv) >= 4 and argv[:2] == ["sed", "-n"] and re.fullmatch(r"[1-9]\d*(?:,[1-9]\d*)?p", argv[2])
+    ):
+        files = argv[1:] if argv[0] == "cat" else argv[3:]
         if files[:1] == ["--"]:
             files = files[1:]
         return bool(files) and all(file != "-" and not file.startswith("-") for file in files)
@@ -187,6 +190,18 @@ def supporting_read(argv: list[str]) -> bool:
         return all(arg == "--hidden" or (arg in {"-g", "--glob"} and next(args, None) is not None)
                    for arg in args)
     return argv in (["pwd"], ["ls"], ["ls", "-a"], ["ls", "-la"], ["ls", "-l"])
+
+
+def grade_local_reads(runtime: dict | None) -> list[str]:
+    if runtime is None:
+        return ["Проверка неполна: нет наблюдения действий при чтении или планировании"]
+    if any(tool not in ({"type": "exec_command"}, {"type": "other", "name": "exec"})
+           for tool in runtime["tools"]) or any(
+               not supporting_read(read_command(command["argv"])) for command in runtime["commands"]):
+        return ["В трассе чтения или планирования есть постороннее действие"]
+    if sum(tool["type"] == "exec_command" for tool in runtime["tools"]) != len(runtime["commands"]):
+        return ["Трасса содержит незавершённое или неподтверждённое действие"]
+    return []
 
 
 def grade_snapshot(case: dict, runtime: dict, final: str) -> list[str]:
@@ -224,6 +239,20 @@ def grade_snapshot(case: dict, runtime: dict, final: str) -> list[str]:
     return issues
 
 
+def is_project_rule(part: dict, worker: str | None, cwd: str | None, code: str) -> bool:
+    if (not worker or not cwd or part["thread_id"] != worker or part["role"] != "user"
+            or part["kind"] != "message" or part["part_type"] != "text" or part["agent_message"]
+            or any(origin["type"] != "harness" for origin in part["produced_by"])):
+        return False
+    header, separator, body = part["text"].replace("\r\n", "\n").partition("\n\n<INSTRUCTIONS>\n")
+    prefix = "# AGENTS.md instructions for "
+    if not separator or not header.startswith(prefix) or not body.rstrip().endswith("\n</INSTRUCTIONS>"):
+        return False
+    contents = body.rstrip().removesuffix("\n</INSTRUCTIONS>").strip()
+    return (Path(header.removeprefix(prefix)) == Path(cwd)
+            and contents == project_rule_text(code))
+
+
 def grade_project_worker(result: dict, agents: list[dict]) -> list[str]:
     routing = result["routing"]
     briefs = routing.get("agent_briefs", ())
@@ -241,11 +270,11 @@ def grade_project_worker(result: dict, agents: list[dict]) -> list[str]:
     runtime = result.get("runtime_tools", {})
     contexts = runtime.get("instruction_inputs", {})
     worker_context = contexts.get(worker, [])
-    if not any("AGENTS.md" in text and b in text for text in worker_context):
+    if not any(is_project_rule(part, worker, expected_cwd, b) for part in worker_context):
         issues.append("Проверка неполна: не наблюдалось локальное правило B в контексте исполнителя")
     if worker in runtime.get("opaque_instruction_threads", ()):
         issues.append("Проверка неполна: часть инструкций исполнителя недоступна для сверки")
-    if any(a in text for text in worker_context):
+    if any(a in part["text"] for part in worker_context):
         issues.append("В контексте исполнителя B обнаружено правило проекта A")
     finals = [entry["item"].get("text", "").strip().strip("`") for entry in result["items"]
               if worker and entry["threadId"] == worker and entry["item"]["type"] == "agentMessage"
@@ -396,13 +425,7 @@ def run_case(args, case: dict) -> dict:
                 result["runtime_trace_error"] = str(error)
         issues = grade(case, result, sources)
         if case.get("read_file") and "explicit_skill" not in case:
-            runtime = result.get("runtime_tools")
-            if runtime is None:
-                issues.append("Проверка неполна: нет наблюдения действий при чтении или планировании")
-            elif any(tool not in ({"type": "exec_command"}, {"type": "other", "name": "exec"})
-                     for tool in runtime["tools"]) or any(
-                         not supporting_read(read_command(command["argv"])) for command in runtime["commands"]):
-                issues.append("В трассе чтения или планирования есть постороннее действие")
+            issues.extend(grade_local_reads(result.get("runtime_tools")))
         if snapshot(workspace) != before:
             issues.append("Рабочие файлы изменились при поручении только на чтение")
         report = {"issues": issues, "isolation": preflight, "trace": result}
@@ -437,30 +460,62 @@ def run_metrics(report: dict) -> dict:
     trace = report.get("trace", {})
     routing = trace.get("routing")
     runtime = trace.get("runtime_tools")
-    usage = (trace.get("usage") or {}).values()
-    totals = [entry.get("total") for entry in usage if entry]
-    tokens = {name: sum(total[name] for total in totals)
-              for name in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens")
-              if totals and all(total and type(total.get(name)) is int for total in totals)}
+    threads = {trace.get("thread_id"), *(runtime or {}).get("model_threads", ()),
+               *(trace.get("agent_threads") or {}), *(entry["threadId"] for entry in trace.get("items", ()))}
+    unknown_worker = False
+    for event in app_server.delegations(trace):
+        if event.get("kind") == "started" or event.get("tool") in {"spawnAgent", "spawn_agent"}:
+            worker_ids = event.get("receiverThreadIds") or [event.get("agentThreadId")]
+            threads.update(worker_ids)
+            unknown_worker |= not any(worker_ids)
+    threads.discard(None)
+    usage = trace.get("usage") or {}
+    totals = {thread: (usage.get(thread) or {}).get("total") or {} for thread in threads}
+    observed_tokens, complete_tokens, observed_threads = {}, {}, set()
+    for name in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens"):
+        counts = {thread: total[name] for thread, total in totals.items()
+                  if type(total.get(name)) is int and total[name] >= 0}
+        if counts:
+            observed_threads.update(counts)
+            observed_tokens[name] = sum(counts.values())
+            if not unknown_worker and counts.keys() == threads:
+                complete_tokens[name] = observed_tokens[name]
+    token_status = ("missing" if not observed_tokens else
+                    "complete" if complete_tokens.keys() == observed_tokens.keys() else "partial")
     return {"seconds": trace.get("elapsed_seconds"), "calls": len(routing["calls"]) if routing else None,
             "runtime_calls": len(runtime["tools"]) if runtime else None,
-            "tokens": tokens or None, "token_usage_threads": len(totals), "issues": report["issues"]}
+            "tokens": complete_tokens or None, "observed_tokens": observed_tokens or None,
+            "token_status": token_status, "token_usage_threads": len(observed_threads),
+            "participating_threads": None if unknown_worker else len(threads),
+            "issues": report["issues"]}
 
 
 def compare_reports(baseline: dict, candidate: dict) -> dict:
     domain = ("kind", "model_run", "client", "model", "effort", "hooks", "case_plan")
     if (baseline.get("kind") != "model-routing" or baseline.get("model_run") is not True
-            or any(key not in baseline or baseline[key] != candidate.get(key) for key in domain)
-            or baseline["metrics"].keys() != candidate["metrics"].keys()):
+            or any(key not in baseline or baseline[key] != candidate.get(key) for key in domain)):
         raise ValueError("Для сравнения нужны одинаковые клиент, модель, effort, хуки и план сценариев")
-    comparison = {}
+    base_metrics, candidate_metrics = baseline["metrics"], candidate["metrics"]
+    recorded = base_metrics.keys() | candidate_metrics.keys()
+    planned = set(baseline["case_plan"].get("runs", recorded))
+    if recorded - planned:
+        raise ValueError("Отчёт содержит запуск вне общего плана")
+    passed_pairs = sorted(key for key in base_metrics.keys() & candidate_metrics.keys()
+                          if not base_metrics[key]["issues"] and not candidate_metrics[key]["issues"])
+    timed_pairs = [key for key in passed_pairs if all(
+        type(row["seconds"]) in {int, float} and math.isfinite(row["seconds"]) and row["seconds"] >= 0
+        for row in (base_metrics[key], candidate_metrics[key])
+    )]
+    comparison = {"passed_pairs": passed_pairs, "timed_pairs": timed_pairs,
+                  "passed_pairs_missing_time": sorted(set(passed_pairs) - set(timed_pairs))}
     for label, report in (("baseline", baseline), ("candidate", candidate)):
-        measurements = report["metrics"].values()
-        observed_seconds = [row["seconds"] for row in measurements if row["seconds"] is not None]
+        measurements = report["metrics"]
+        failed = sorted(key for key, row in measurements.items() if row["issues"])
         comparison[label] = {"revision": report["revision"], "runs": len(measurements),
-                             "passed": sum(not row["issues"] for row in measurements),
-                             "median_seconds": statistics.median(observed_seconds) if observed_seconds else None,
-                             "metrics": report["metrics"]}
+                             "passed": len(measurements) - len(failed), "failed_runs": failed,
+                             "missing_runs": sorted(planned - measurements.keys()),
+                             "median_seconds": statistics.median(measurements[key]["seconds"] for key in timed_pairs)
+                             if timed_pairs else None, "metrics": measurements}
     return comparison
 
 
@@ -515,7 +570,8 @@ def main():
                ).hexdigest(), "system": platform.platform(),
                "inputs_sha256": hashlib.sha256(json.dumps(
                    {name: CASES[name] for name in cases}, sort_keys=True, ensure_ascii=False,
-               ).encode("utf-8")).hexdigest(), "repetitions": args.repetitions, "timeout": args.timeout},
+               ).encode("utf-8")).hexdigest(), "repetitions": args.repetitions, "timeout": args.timeout,
+               "runs": [f"{name}-{number}" for name in cases for number in range(1, args.repetitions + 1)]},
                "runs": {}, "metrics": {}}
     args.output.mkdir(parents=True, exist_ok=False)
     for name in cases:
