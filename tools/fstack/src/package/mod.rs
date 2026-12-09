@@ -519,10 +519,14 @@ fn hooks(root: &Path, relative: &str) -> Result<()> {
 }
 
 fn check_hook_command(event: &str, handler: &Value) -> Result<()> {
-    require(
-        handler.get("additionalContextLimit").is_none(),
-        format!("{event}: используй стандартный предел additionalContextLimit клиента"),
-    )?;
+    if matches!(event, "SessionStart" | "UserPromptSubmit") {
+        require(
+            handler["additionalContextLimit"].as_u64() == Some(0),
+            format!(
+                "{event}: additionalContextLimit должен сохранять полный контекст хука в запросе"
+            ),
+        )?;
+    }
     let timeout = if event == "SessionStart" { 15 } else { 5 };
     require(
         handler.get("async").map_or(Some(false), Value::as_bool) == Some(false)
