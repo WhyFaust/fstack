@@ -63,6 +63,21 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate.schedule({**plan, "cases": ["one", "one", "two"]})
 
+    def test_evaluation_cache_honors_only_absolute_override_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for setting, parent in ((str(root / "custom"), root / "custom"),
+                                    ("relative-cache", root / ".cache"),
+                                    ("", root / ".cache")):
+                with self.subTest(setting=setting), \
+                        patch.dict(evaluate.os.environ, {"XDG_CACHE_HOME": setting}), \
+                        patch.object(Path, "home", return_value=root):
+                    with evaluate.temporary_area("case-") as area:
+                        path = Path(area)
+                        self.assertEqual(path.parent, parent / "fstack-evaluations")
+                        self.assertTrue(path.is_dir())
+                    self.assertFalse(path.exists())
+
     def test_reservation_keeps_first_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "result.json"

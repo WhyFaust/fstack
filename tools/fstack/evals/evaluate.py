@@ -71,7 +71,8 @@ def reserve(path: Path, data) -> bool:
 
 def temporary_area(prefix: str):
     # Codex не создаёт вспомогательные binaries, если CODEX_HOME находится в /tmp.
-    root = Path.home() / ".cache" / "fstack-evaluations"
+    cache = Path(os.environ.get("XDG_CACHE_HOME", ""))
+    root = (cache if cache.is_absolute() else Path.home() / ".cache") / "fstack-evaluations"
     root.mkdir(parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(prefix=prefix, dir=root)
 
