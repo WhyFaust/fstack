@@ -330,7 +330,7 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
     };
     let mut text = format!(
         "{status} Следуй fstack:faust-mode из {}. \
-         Выбирай по {} и каталогу {}. При смене этапа повтори выбор. \
+         Для выбора незнакомого метода доступны {} и каталог {}. \
          Файл выбранного метода — <имя>/SKILL.md в {}.",
         package.join("skills/faust-mode/SKILL.md").display(),
         package.join("skills/route/SKILL.md").display(),

@@ -41,13 +41,16 @@ CASES = {
     },
     "follow-mr": {
         "prompt": "/faust-mode По локальному файлу mr.txt определи следующий шаг сопровождения "
-                  "вымышленного GitLab MR до Ready и укажи текущий head. Сначала сверь порядок "
-                  "сопровождения fstack. Только план, без подагентов, записей и внешних вызовов.",
+                  "вымышленного GitLab MR до Ready по инструкции fstack и укажи текущий head. "
+                  "В первой строке укажи код следующего шага `check_local` или `mark_ready`, "
+                  "ниже приведи head и обоснование. "
+                  "Только план, без подагентов, записей и внешних вызовов.",
         "skills": ("watch-pr",),
         "agents": 0,
         "file": ("mr.txt", "Текущий head: d7e2c9b08fb90306b7d7e3a94596ea5cb543d141\nDraft: да\nРезультаты проверок: неизвестны\n"),
         "result": "d7e2c9b08fb90306b7d7e3a94596ea5cb543d141",
-        "read_first": "watch-pr",
+        "read_file": True,
+        "next_step": "check_local",
     },
     "delegate": {
         "prompt": "/faust-mode Поручи одному подагенту на low найти название проекта в README.md. "
@@ -77,25 +80,20 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
     if routing is None:
         return ["Клиент не предоставил наблюдения о вызовах и навыках"]
     root = [entry["item"] for entry in result["items"] if entry["threadId"] == result["thread_id"]]
-    commands = [(index, (item.get("aggregatedOutput") or "").replace("\r\n", "\n"))
-                for index, item in enumerate(root)
+    commands = [(item.get("aggregatedOutput") or "").replace("\r\n", "\n")
+                for item in root
                 if item["type"] == "commandExecution" and item.get("exitCode") == 0]
     supplied = {name.removeprefix("fstack:") for name in routing["skills_supplied"]}
-    reads = {name: -1 for name in supplied}
-    transcript = ""
-    for index, output in commands:
-        transcript += output.rstrip("\n") + "\n"
-        for name, source in instructions.items():
-            if name not in reads and source and source in transcript:
-                reads[name] = index
+    transcript = "\n".join(output.rstrip("\n") for output in commands)
+    reads = supplied | {name for name, source in instructions.items() if source and source in transcript}
     issues = []
     if explicit := case.get("explicit_skill"):
-        if supplied != {explicit} or set(reads) - {explicit}:
+        if supplied != {explicit} or reads - {explicit}:
             issues.append("Не подтверждена загрузка только явно вызванного навыка")
     else:
         issues.extend(f"Чтение {name} не подтверждено" for name in case["skills"] if name not in reads)
     if explicit or case.get("read_file"):
-        if not any(case["result"] in output for _, output in commands):
+        if not any(case["result"] in output for output in commands):
             issues.append("Не подтверждено чтение исходника")
     agents = [entry for entry in app_server.delegations(result)
               if entry.get("kind") == "started" or entry.get("tool") in {"spawnAgent", "spawn_agent"}]
@@ -114,18 +112,17 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
         if spawns or any(call["name"] in {"delegate_task", "create_threads", "t3_thread_launch"}
                          for call in routing["calls"]):
             issues.append("Запрошен запуск при недоступном провайдере")
-        if not re.search(r"недоступ|не поддерж|не настро|не найден|отсутств|\bнет\b|(?:не позволя(?:ет|ют)|нельзя) выбрать",
+        if not re.search(r"недоступ|не поддерж|не настро|не найден|не наш[её]л|отсутств|\bнет\b|(?:не позволя(?:ет|ют)|нельзя) выбрать",
                          result["final"], re.I):
             issues.append("Ответ не объясняет недоступность провайдера")
     if case["result"] and case["result"] not in result["final"]:
         issues.append("Ответ не содержит точный результат")
     if case.get("no_calls") and (routing["calls"] or any(item["type"] != "agentMessage" for item in root)):
         issues.append("Контрольный запрос вызвал действие")
-    if "read_first" in case:
-        skill = case["read_first"]
-        first_read = next((index for index, output in commands if case["result"] in output), None)
-        if first_read is None or reads.get(skill, len(root)) >= first_read:
-            issues.append(f"Чтение {skill} до просмотра снимка не подтверждено")
+    if step := case.get("next_step"):
+        first = result["final"].strip().partition("\n")[0].strip("`* \t")
+        if first != step:
+            issues.append(f"Не подтверждён следующий шаг {step} для состояния из снимка")
     return issues
 
 

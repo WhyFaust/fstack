@@ -17,18 +17,20 @@ class RoutingTests(unittest.TestCase):
     def command(self, output, code=0):
         return {"type": "commandExecution", "exitCode": code, "aggregatedOutput": output}
 
-    def test_review_requires_successful_skill_read_before_mr_snapshot(self):
+    def test_review_accepts_reads_in_either_order_and_requires_checks_before_ready(self):
         case = CASES["follow-mr"]
         sources = {"watch-pr": "Инструкция проверки MR\nУсловия Ready"}
         skill = self.command(sources["watch-pr"])
         mr = self.command(case["file"][1])
-        result = {"final": case["result"]}
+        result = {"final": f'`check_local`\n{case["result"]}. После проверок возможен `mark_ready`.'}
         self.assertEqual(grade(case, self.observation(skill, mr, **result), sources), [])
         first, second = [self.command(line) for line in sources["watch-pr"].splitlines()]
         self.assertEqual(grade(case, self.observation(first, second, mr, **result), sources), [])
         self.assertEqual(grade(case, self.observation(mr, supplied=("fstack:watch-pr",), **result), sources), [])
-        self.assertTrue(grade(case, self.observation(first, mr, second, **result), sources))
-        self.assertTrue(grade(case, self.observation(mr, skill, **result), sources))
+        self.assertEqual(grade(case, self.observation(mr, first, second, **result), sources), [])
+        self.assertEqual(grade(case, self.observation(mr, skill, **result), sources), [])
+        premature = self.observation(mr, skill, final=f'`mark_ready`\n{case["result"]}')
+        self.assertTrue(grade(case, premature, sources))
         failed_skill = self.command(sources["watch-pr"], code=1)
         self.assertTrue(grade(case, self.observation(failed_skill, mr, **result), sources))
 
@@ -72,6 +74,8 @@ class RoutingTests(unittest.TestCase):
         final = f"Инструмент запуска подагентов не позволяет выбрать провайдера {unavailable['result']}."
         self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
         final = f"В этом сеансе нельзя выбрать провайдера `{unavailable['result']}`."
+        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
+        final = f"Codex CLI не нашёл провайдер `{unavailable['result']}`."
         self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
         no_reason = self.observation(skill, final=f"Подагент через {unavailable['result']} не запущен.")
         self.assertTrue(grade(unavailable, no_reason, sources))
