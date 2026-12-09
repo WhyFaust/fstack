@@ -11,12 +11,14 @@ enum Pipeline {
     Created,
     Preparing,
     WaitingForResource,
+    WaitingForCallback,
     Scheduled,
     Pending,
     Running,
     Manual,
     Success,
     Failed,
+    Canceling,
     Canceled,
     Skipped,
 }
@@ -80,6 +82,7 @@ fn next(snapshot: Snapshot) -> Result<Value> {
             None if matches!(snapshot.pipeline, Pipeline::Success) => "check_requirements",
             None => "wait",
         },
+        Pipeline::WaitingForCallback | Pipeline::Canceling => "wait",
         Pipeline::Failed | Pipeline::Canceled | Pipeline::Skipped => "inspect",
     };
     Ok(json!({"action":action}))
@@ -122,6 +125,12 @@ mod tests {
             ("running", json!({}), "wait"),
             ("scheduled", json!({}), "wait"),
             ("waiting_for_resource", json!({}), "wait"),
+            (
+                "waiting_for_callback",
+                json!({"required_manual_job_id":42}),
+                "wait",
+            ),
+            ("canceling", json!({"required_manual_job_id":42}), "wait"),
             ("running", json!({"required_manual_job_id":3}), "play_job"),
             ("manual", json!({}), "inspect"),
             (

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod doctor;
 
+const PLUGIN: &str = "fstack@fstack";
+
 fn default_executable() -> OsString {
     #[cfg(windows)]
     if let Some(path) = std::env::var_os("PATH") {
@@ -221,6 +223,26 @@ fn check_installed_methods(source: &Path, installed: &Path) -> Result<()> {
     Ok(())
 }
 
+fn discovery(reply: &Value, key: &str) -> Result<(Vec<Value>, bool)> {
+    let groups = reply["data"]
+        .as_array()
+        .ok_or_else(|| format!("Codex не вернул data для {key}"))?;
+    let mut items = Vec::new();
+    let mut complete = true;
+    for group in groups {
+        complete &= group["errors"].as_array().is_some_and(Vec::is_empty);
+        items.extend(
+            group[key]
+                .as_array()
+                .ok_or_else(|| format!("Нет массива {key}"))?
+                .iter()
+                .filter(|entry| entry["pluginId"] == PLUGIN)
+                .cloned(),
+        );
+    }
+    Ok((items, complete))
+}
+
 fn skill_issues(root: &Path, expected: &BTreeSet<String>, skills: &[Value]) -> Vec<String> {
     let mut issues = Vec::new();
     let mut found = BTreeSet::new();
@@ -361,29 +383,12 @@ pub fn run(args: &[OsString], root: &Path) -> Result<()> {
         json!({"cwds":[directory],"forceReload":true}),
     )?;
     let hooks = client.request(3, "hooks/list", json!({"cwds":[directory]}))?;
-    let flatten = |value: Value, key: &str| -> Result<Vec<Value>> {
-        let entries = value["data"].as_array().ok_or("Нет data обнаружения")?;
-        let mut result = Vec::new();
-        for entry in entries {
-            require(
-                entry["errors"].as_array().is_some_and(Vec::is_empty),
-                format!("Ошибки обнаружения: {}", entry["errors"]),
-            )?;
-            result.extend(
-                entry[key]
-                    .as_array()
-                    .ok_or("Нет результатов обнаружения")?
-                    .iter()
-                    .filter(|v| v["pluginId"] == "fstack@fstack")
-                    .cloned(),
-            );
-        }
-        Ok(result)
-    };
-    let skills = flatten(skills, "skills")?;
+    let (skills, complete) = discovery(&skills, "skills")?;
+    require(complete, "Codex не полностью загрузил навыки проекта.")?;
     let issues = skill_issues(&installed_path, &expected, &skills);
     require(issues.is_empty(), issues.join("\n"))?;
-    let hooks = flatten(hooks, "hooks")?;
+    let (hooks, complete) = discovery(&hooks, "hooks")?;
+    require(complete, "Codex не полностью загрузил хуки проекта.")?;
     let manifest = json_file(&root.join(".codex-plugin/plugin.json"))?;
     let relative = manifest["hooks"]
         .as_str()
@@ -422,6 +427,27 @@ pub fn run(args: &[OsString], root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_retains_plugin_entries_but_detects_incomplete_results() {
+        for key in ["skills", "hooks"] {
+            let ours = json!({"pluginId": PLUGIN, "name": "review"});
+            let other = json!({"pluginId": "other@market", "name": "other"});
+            let mut first = json!({"errors": [], "warnings": ["not an error"]});
+            first[key] = json!([ours, other]);
+            let mut second = json!({"errors": []});
+            second[key] = json!([]);
+            let read = |second: &Value| discovery(&json!({"data": [first, second]}), key).unwrap();
+            assert_eq!(read(&second), (vec![ours.clone()], true));
+            for errors in [
+                json!([{"path": "elsewhere", "message": "bad"}]),
+                Value::Null,
+            ] {
+                second["errors"] = errors;
+                assert_eq!(read(&second), (vec![ours.clone()], false));
+            }
+        }
+    }
 
     #[test]
     fn loaded_skill_must_be_unique_enabled_and_from_this_installation() {

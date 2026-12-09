@@ -1,4 +1,4 @@
-use super::{hook_counts, wait, Client};
+use super::{discovery, hook_counts, wait, Client, PLUGIN};
 use crate::{package, version, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -9,8 +9,6 @@ use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-
-const PLUGIN: &str = "fstack@fstack";
 
 #[derive(Default, Serialize)]
 struct Report {
@@ -206,24 +204,6 @@ fn cached_package(home: &Path) -> Result<PathBuf> {
     selected.canonicalize().map_err(|e| e.to_string())
 }
 
-fn discovery(reply: &Value, key: &str) -> Result<Vec<Value>> {
-    let groups = reply["data"]
-        .as_array()
-        .ok_or_else(|| format!("Codex не вернул data для {key}"))?;
-    let mut items = Vec::new();
-    for group in groups {
-        items.extend(
-            group[key]
-                .as_array()
-                .ok_or_else(|| format!("Нет массива {key}"))?
-                .iter()
-                .filter(|entry| entry["pluginId"] == PLUGIN)
-                .cloned(),
-        );
-    }
-    Ok(items)
-}
-
 impl Report {
     fn scan(&mut self, executable: &OsString) -> Result<()> {
         let mut client = Client::start(executable, None, &self.project).map_err(|e| {
@@ -255,12 +235,20 @@ impl Report {
         if self.enabled != Some(true) {
             self.issues.push("Плагин выключен или его состояние неизвестно. Проверьте fstack в настройках плагинов Codex.".into());
         }
-        let mut read = |id, key, method| {
-            client
-                .request(id, method, query.clone())
-                .and_then(|reply| discovery(&reply, key))
-                .map_err(|e| self.issues.push(format!("{method}: {e}")))
-                .ok()
+        let mut read = |id, key, method| match client
+            .request(id, method, query.clone())
+            .and_then(|reply| discovery(&reply, key))
+        {
+            Ok((items, complete)) => {
+                if !complete {
+                    self.issues.push(format!("{method}: Codex не полностью загрузил данные проекта. Проверьте диагностику клиента."));
+                }
+                Some(items)
+            }
+            Err(error) => {
+                self.issues.push(format!("{method}: {error}"));
+                None
+            }
         };
         let skills = read(3, "skills", "skills/list");
         let hooks = read(4, "hooks", "hooks/list");

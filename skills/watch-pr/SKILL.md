@@ -3,7 +3,7 @@ name: watch-pr
 description: "Проверяет статус PR или MR и сопровождает его до согласованного состояния."
 disable-model-invocation: true
 metadata:
-  version: "2.7.4"
+  version: "2.7.5"
 ---
 
 # Проверить и сопровождать PR/MR
@@ -55,7 +55,8 @@ Ready. Назови недостающую роль.
 Для неоднозначного CI можно подать JSON в `gitlab-ci-action`: `expected_head`/`head` и
 `expected_target`/`target` — пары SHA; `draft`, `pipeline_required`, `may_start` — логические
 поля; `pipeline` — статус, подтверждённое `absent` или `unknown`; `required_manual_job_id` — ID
-обязательной job. Перед записью перечитай площадку и разрешение. Без запускателя порядок тот же.
+обязательной job. При `canceling` и `waiting_for_callback` дождись нового состояния без запуска job.
+Перед записью перечитай площадку и разрешение. Без запускателя порядок тот же.
 
 ## Остановить серию записей при отказе
 
