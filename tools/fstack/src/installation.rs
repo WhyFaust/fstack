@@ -1,7 +1,7 @@
 use crate::{json, package, Result};
 use package::{json_file, require, resources};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -221,6 +221,36 @@ fn check_installed_methods(source: &Path, installed: &Path) -> Result<()> {
     Ok(())
 }
 
+fn skill_issues(root: &Path, expected: &BTreeSet<String>, skills: &[Value]) -> Vec<String> {
+    let mut issues = Vec::new();
+    let mut found = BTreeSet::new();
+    for skill in skills {
+        let name = skill["name"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("fstack:"))
+            .unwrap_or("?");
+        if !found.insert(name.to_owned()) {
+            issues.push(format!("Codex несколько раз вернул навык fstack:{name}."));
+        }
+        if skill["enabled"] != true {
+            issues.push(format!("Codex не включил навык fstack:{name}."));
+        }
+        let path = skill["path"]
+            .as_str()
+            .and_then(|p| Path::new(p).canonicalize().ok());
+        let target = root.join("skills").join(name).join("SKILL.md");
+        if !expected.contains(name) || !target.is_file() || path.as_deref() != Some(&target) {
+            issues.push(format!(
+                "Неверный путь к инструкции навыка {name}. Переустановите fstack."
+            ));
+        }
+    }
+    for name in expected.difference(&found) {
+        issues.push(format!("Codex не загрузил навык fstack:{name}."));
+    }
+    issues
+}
+
 fn hook_counts(config: &Path) -> Result<BTreeMap<String, usize>> {
     let config = json_file(config)?;
     let mut counts = BTreeMap::new();
@@ -252,10 +282,7 @@ pub fn run(args: &[OsString], root: &Path) -> Result<()> {
     };
     package::check(root)?;
     let version = json_file(&root.join(".codex-plugin/plugin.json"))?["version"].clone();
-    let expected: std::collections::BTreeSet<_> = package::skill_names(root)?
-        .into_iter()
-        .map(|n| format!("fstack:{n}"))
-        .collect();
+    let expected = package::skill_names(root)?;
     let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
     let directory = temporary.path();
     let home = directory.join("codex");
@@ -354,14 +381,8 @@ pub fn run(args: &[OsString], root: &Path) -> Result<()> {
         Ok(result)
     };
     let skills = flatten(skills, "skills")?;
-    let actual: std::collections::BTreeSet<_> = skills
-        .iter()
-        .filter_map(|v| v["name"].as_str().map(str::to_owned))
-        .collect();
-    require(
-        actual == expected && skills.iter().all(|v| v["enabled"] == true),
-        "Обнаруженные навыки не совпадают с пакетом",
-    )?;
+    let issues = skill_issues(&installed_path, &expected, &skills);
+    require(issues.is_empty(), issues.join("\n"))?;
     let hooks = flatten(hooks, "hooks")?;
     let manifest = json_file(&root.join(".codex-plugin/plugin.json"))?;
     let relative = manifest["hooks"]
@@ -401,6 +422,37 @@ pub fn run(args: &[OsString], root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loaded_skill_must_be_unique_enabled_and_from_this_installation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let expected = ["review".to_owned()].into_iter().collect();
+        let skill = root.join("skills/review/SKILL.md");
+        let stale = root.join("stale/SKILL.md");
+        for file in [&skill, &stale] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "review").unwrap();
+        }
+        let good = json!({"name":"fstack:review","path":skill,"enabled":true});
+        assert!(skill_issues(&root, &expected, std::slice::from_ref(&good)).is_empty());
+        for (loaded, issue) in [
+            (vec![good.clone(), good], "несколько раз"),
+            (
+                vec![json!({"name":"fstack:review","path":stale,"enabled":true})],
+                "Неверный путь",
+            ),
+            (
+                vec![json!({"name":"fstack:review","path":skill,"enabled":false})],
+                "не включил",
+            ),
+            (vec![], "не загрузил"),
+        ] {
+            let issues = skill_issues(&root, &expected, &loaded);
+            assert_eq!(issues.len(), 1);
+            assert!(issues[0].contains(issue), "{issues:?}");
+        }
+    }
 
     #[test]
     fn installed_templates_must_match_the_source() {

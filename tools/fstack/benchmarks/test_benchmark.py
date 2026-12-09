@@ -12,8 +12,8 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from benchmark import (RELEASE_TIMES, HookRunner, catalog_signals, expect_context, fingerprint,
-                       measure, measure_releases, read_result, summary)
+from benchmark import (BUILD_EVIDENCE, RELEASE_TIMES, HookRunner, catalog_signals, expect_context, fingerprint,
+                       measure, measure_releases, read_result, summary, validate_result)
 
 
 def active_response(root: Path) -> dict:
@@ -28,10 +28,10 @@ def active_response(root: Path) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}
 
 
-def recorded_result() -> dict:
+def recorded_result(schema: int = 2) -> dict:
     samples = [1, 2, 3, 4, 20]
-    return {
-        "schema": 2, "kind": "coordinator", "binary_sha256": "a" * 64,
+    result = {
+        "schema": schema, "kind": "coordinator", "binary_sha256": "a" * 64,
         "inputs": {name: "b" * 64 for name in ("runtime_sha256", "package_sha256", "harness_sha256")},
         "settings": {"samples": 5, "methods": 2, "event": "UserPromptSubmit"},
         "results": {
@@ -39,11 +39,18 @@ def recorded_result() -> dict:
                 "samples_ms": list(samples), "median_ms": 3, "p95_ms": 20,
                 "verified": True, "warmups": int(name == "warm_continuation"),
                 "responses": [{"response_sha256": "c" * 64, "context_bytes": 300,
-                               "index_entries": 2 if name == "explicit_activation" else 0}
+                               "index_entries": 2 if schema == 2 and name == "explicit_activation" else 0}
                               for _ in samples],
             } for name in ("cold_inactive", "explicit_activation", "warm_continuation")
         },
     }
+
+    if schema == 3:
+        result.update(revision="1" * 40, tracked_changes=False,
+                      build={"toolchain": "1.90.0", "profile": "release", "locked": True,
+                             "target": None, "verified_by": BUILD_EVIDENCE},
+                      environment={"system": "Linux", "release": "6.9", "machine": "x86_64", "python": "3.12.1"})
+    return result
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -128,7 +135,8 @@ class BenchmarkTests(unittest.TestCase):
             result = recorded_result()
             path.write_text(json.dumps(result), encoding="utf-8")
             self.assertEqual(read_result(path)["schema"], 2)
-            result["schema"] = 3
+            result = recorded_result(3)
+            result["results"]["explicit_activation"]["responses"][0]["index_entries"] = 2
             path.write_text(json.dumps(result), encoding="utf-8")
             with self.assertRaises(ValueError):
                 read_result(path)
@@ -136,6 +144,23 @@ class BenchmarkTests(unittest.TestCase):
                 response["index_entries"] = 0
             path.write_text(json.dumps(result), encoding="utf-8")
             self.assertEqual(read_result(path)["schema"], 3)
+
+    def test_current_report_requires_build_and_source_identity(self):
+        validate_result(recorded_result(3))
+        for field in ("revision", "tracked_changes", "build", "environment"):
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                data = recorded_result(3)
+                del data[field]
+                validate_result(data)
+        for field, value in (("revision", "main"), ("tracked_changes", "false"),
+                             ("build.profile", "debug"), ("build.toolchain", "stable"),
+                             ("build.locked", 1), ("build.target", False),
+                             ("build.verified_by", "unknown"), ("environment.machine", " ")):
+            with self.subTest(invalid=field), self.assertRaises(ValueError):
+                data = recorded_result(3)
+                *parents, key = field.split(".")
+                (data[parents[0]] if parents else data)[key] = value
+                validate_result(data)
 
     def test_paths_have_platform_independent_order(self):
         names = ["skills/a/SKILL.md", "skills/a/agents/openai.yaml", "skills/a/assets/icon.png"]
@@ -205,6 +230,7 @@ class BenchmarkTests(unittest.TestCase):
         invalid_contexts = [
             "", context.replace("до команды /faust-mode-off", "на этот запрос"),
             context.replace(str(root / "docs/skills.md"), "unknown"),
+            context.replace(str(root / "docs/skills.md"), str(root / "docs/skills.md.backup")),
             context.replace("route — Выбрать метод", ""),
             context + "\nroute — Выбрать метод",
             context.replace("route — Выбрать метод", "route — Другое описание"),

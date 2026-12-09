@@ -23,6 +23,7 @@ from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[3]
 EVENT = "UserPromptSubmit"
+BUILD_EVIDENCE = "cargo compiler-artifact from measured sources"
 LABELS = {
     "cold_inactive": "Обычный запрос с новым профилем",
     "explicit_activation": "Явное включение с новым профилем",
@@ -91,7 +92,7 @@ def expect_context(value: object, signals: dict[str, str], root: Path, *,
         if not context.startswith(ACTIVE) or INACTIVE in context:
             raise ValueError("Хук не подтвердил постоянное включение координатора")
         for relative in ("skills/faust-mode/SKILL.md", "skills/route/SKILL.md", "docs/skills.md"):
-            if str(root / relative) not in context:
+            if not re.search(r"(?<!\S)" + re.escape(str(root / relative)) + r"(?=[.,;:]?(?:\s|$))", context):
                 raise ValueError("Хук потерял путь к методу или каталогу пакета")
     elif not context.startswith(INACTIVE) or "включён faust-mode" in context:
         raise ValueError("Обычный запрос самопроизвольно включил координатор")
@@ -215,7 +216,7 @@ def run(args: argparse.Namespace) -> None:
         "revision": revision, "tracked_changes": dirty, "inputs": before,
         "binary_sha256": binary_hash,
         "build": {"toolchain": "1.90.0", "profile": "release", "locked": True,
-                  "target": args.target, "verified_by": "cargo compiler-artifact from measured sources"},
+                  "target": args.target, "verified_by": BUILD_EVIDENCE},
         "environment": {"system": platform.system(), "release": platform.release(),
                         "machine": platform.machine(), "processor": platform.processor(),
                         "python": platform.python_version()},
@@ -239,6 +240,16 @@ def validate_result(data: object) -> None:
             raise ValueError("Недостаточно замеров или неверное число методов")
         if settings["event"] != EVENT or set(data["results"]) != set(LABELS):
             raise ValueError("Неверное событие или неполный набор сценариев")
+        if data["schema"] == 3:
+            revision, build, env = data["revision"], data["build"], data["environment"]
+            if (not re.fullmatch(r"[0-9a-f]{40}", revision) or type(data["tracked_changes"]) is not bool
+                    or not re.fullmatch(r"\d+\.\d+\.\d+", build["toolchain"])
+                    or build["profile"] != "release" or build["locked"] is not True
+                    or build["verified_by"] != BUILD_EVIDENCE
+                    or (build["target"] is not None and not re.fullmatch(r"[a-zA-Z0-9_.-]+", build["target"]))
+                    or any(not isinstance(env[k], str) or not env[k].strip()
+                           for k in ("system", "release", "machine", "python"))):
+                raise ValueError("Не подтверждены ревизия, среда или параметры сборки")
         hashes = data["inputs"]
         if set(hashes) != {"runtime_sha256", "package_sha256", "harness_sha256"}:
             raise ValueError("Не зафиксированы входы измерителя")
@@ -275,6 +286,9 @@ def read_result(path: Path) -> dict:
 
 def report(args: argparse.Namespace) -> None:
     data = read_result(args.input)
+    if data["schema"] == 2:
+        print("Исторический замер: при активации передавался полный индекс. Не сравнивайте с schema 3.",
+              file=sys.stderr)
     print(json.dumps({name: summary(result["samples_ms"]) for name, result in data["results"].items()}, ensure_ascii=False))
 
 

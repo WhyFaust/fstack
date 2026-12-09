@@ -264,12 +264,18 @@ impl Report {
         };
         let skills = read(3, "skills", "skills/list");
         let hooks = read(4, "hooks", "hooks/list");
-        self.inspect_installed(&home, skills.as_deref(), hooks.as_deref())
+        self.inspect_installed(
+            &home,
+            entry["localVersion"].as_str(),
+            skills.as_deref(),
+            hooks.as_deref(),
+        )
     }
 
     fn inspect_installed(
         &mut self,
         home: &Path,
+        local_version: Option<&str>,
         skills: Option<&[Value]>,
         hooks: Option<&[Value]>,
     ) -> Result<()> {
@@ -278,7 +284,9 @@ impl Report {
                 skills
                     .iter()
                     .filter(|skill| skill["enabled"] == true)
-                    .count(),
+                    .filter_map(|skill| skill["name"].as_str())
+                    .collect::<BTreeSet<_>>()
+                    .len(),
             );
         }
         if let Some(hooks) = hooks {
@@ -336,6 +344,11 @@ impl Report {
             .as_str()
             .ok_or("В установленном манифесте нет версии")?;
         self.version = Some(number.into());
+        if let Some(local) = local_version.filter(|v| version::parse(v).is_ok() && *v != number) {
+            self.issues.push(format!(
+                "Codex сообщает локальную версию {local}, а в загруженном пакете указана {number}. Проверьте путь к установленной копии."
+            ));
+        }
         if let Err(e) = package::check_versions(&root, number) {
             self.issues.push(e);
         }
@@ -358,42 +371,17 @@ impl Report {
             Err(e) => self.issues.push(e),
         }
         if let Some(skills) = skills {
-            self.check_skills(&root, skills)?;
+            self.issues.extend(super::skill_issues(
+                &root,
+                &package::skill_names(&root)?,
+                skills,
+            ));
         }
         if let Some(hooks) = hooks {
             let relative = manifest["hooks"]
                 .as_str()
                 .ok_or("Нет пути hooks в манифесте")?;
             self.check_hooks(&package::contained(&root, &root, relative, false)?, hooks)?;
-        }
-        Ok(())
-    }
-
-    fn check_skills(&mut self, root: &Path, skills: &[Value]) -> Result<()> {
-        let expected = package::skill_names(root)?;
-        let mut found = BTreeSet::new();
-        for skill in skills.iter().filter(|s| s["enabled"] == true) {
-            let name = skill["name"]
-                .as_str()
-                .and_then(|n| n.strip_prefix("fstack:"))
-                .unwrap_or("?");
-            let path = skill["path"]
-                .as_str()
-                .and_then(|p| Path::new(p).canonicalize().ok());
-            let instruction = root.join("skills").join(name).join("SKILL.md");
-            if !expected.contains(name)
-                || path.as_deref() != Some(&instruction)
-                || !instruction.is_file()
-            {
-                self.issues.push(format!(
-                    "Неверный путь к инструкции навыка {name}. Переустановите fstack."
-                ));
-            }
-            found.insert(name.to_owned());
-        }
-        for name in expected.difference(&found) {
-            self.issues
-                .push(format!("Codex не загрузил навык fstack:{name}."));
         }
         Ok(())
     }
@@ -564,7 +552,7 @@ mod tests {
         let scan = |skills: &[Value], hooks: &[Value]| {
             let mut report = Report::default();
             report
-                .inspect_installed(home, Some(skills), Some(hooks))
+                .inspect_installed(home, Some("0.2.0"), Some(skills), Some(hooks))
                 .unwrap();
             report
         };
@@ -583,6 +571,21 @@ mod tests {
         );
         assert_eq!(bundled_report.runtime_present, Some(true));
         assert_eq!(bundled_report.runtime_healthy, Some(false));
+
+        let mut stale = Report::default();
+        stale
+            .inspect_installed(home, Some("0.2.1"), Some(&skills), Some(&hooks))
+            .unwrap();
+        assert!(stale
+            .issues
+            .iter()
+            .any(|issue| issue.contains("локальную версию 0.2.1")));
+        let duplicate = scan(&[skills[0].clone(), skills[0].clone()], &hooks);
+        assert_eq!(duplicate.enabled_skills, Some(1));
+        assert!(duplicate
+            .issues
+            .iter()
+            .any(|issue| issue.contains("несколько раз")));
 
         fs::remove_file(bundled).unwrap();
         fs::write(root.join(package::PACKAGE_VERSION), "0.2.1\n").unwrap();

@@ -65,6 +65,13 @@ pub fn run_mode_default(arguments: &[OsString]) -> Result<()> {
     Ok(())
 }
 
+fn hook_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 fn matches(pattern: &str, value: &str) -> bool {
     regex::Regex::new(pattern).is_ok_and(|pattern| pattern.is_match(value))
 }
@@ -148,9 +155,7 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
     if payload["hook_event_name"] != event
         || child != (event == "SubagentStart")
         || (child
-            && (!payload["agent_id"]
-                .as_str()
-                .is_some_and(|id| matches(r"\A[a-zA-Z0-9_-]{1,128}\z", id))
+            && (!payload["agent_id"].as_str().is_some_and(hook_id)
                 || !payload["agent_type"].is_string()))
     {
         return Ok(json!({}));
@@ -162,10 +167,7 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
     else {
         return Ok(json!({}));
     };
-    let Some(session) = payload["session_id"]
-        .as_str()
-        .filter(|s| matches(r"\A[a-zA-Z0-9_-]{1,128}\z", s))
-    else {
+    let Some(session) = payload["session_id"].as_str().filter(|s| hook_id(s)) else {
         return Ok(json!({}));
     };
     if io::within(&state.directory, cwd) {
@@ -175,10 +177,7 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
         return Ok(extra(event, WORKER.into()));
     }
     let turn = if event == "UserPromptSubmit" {
-        let Some(turn) = payload["turn_id"]
-            .as_str()
-            .filter(|s| matches(r"\A[a-zA-Z0-9_-]{1,128}\z", s))
-        else {
+        let Some(turn) = payload["turn_id"].as_str().filter(|s| hook_id(s)) else {
             return Ok(json!({}));
         };
         Some(turn)

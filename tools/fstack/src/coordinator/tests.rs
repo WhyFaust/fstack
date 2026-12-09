@@ -53,6 +53,16 @@ impl Fixture {
 }
 
 #[test]
+fn hook_ids_accept_only_one_to_128_ascii_name_bytes() {
+    for id in ["a", "Z-0_x", &"9".repeat(128)] {
+        assert!(hook_id(id));
+    }
+    for id in ["", "a.b", "я", "id\n", &"a".repeat(129)] {
+        assert!(!hook_id(id));
+    }
+}
+
+#[test]
 fn ordinary_prompts_and_quoted_commands_do_not_activate_the_coordinator() {
     let f = Fixture::new();
     for prompt in [

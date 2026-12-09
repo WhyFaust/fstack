@@ -432,7 +432,7 @@ stream_max_retries = 0
             cases = [("Проверь изменение.", None),
                      (improvement, None),
                      (f"$fstack:audit {improvement}", "fstack:audit"),
-                     ("Объясни разницу между why, how и test-update в каталоге навыков.", None)]
+                     ("Объясни разницу между why, how и test-setup в каталоге навыков.", None)]
             manifest = json.loads((root / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
             route_prompt = next((prompt for prompt in manifest["interface"]["defaultPrompt"]
                                  if prompt.startswith("$fstack:route ")), None)
@@ -555,7 +555,8 @@ stream_max_retries = 0
           "цитаты, вызов без хуков, правила двух проектов, ручное переключение и профиль.")
     return {"kind": "client-fixture", "model_run": False, "client": run("--version").strip(),
             "runtime_id": runtime_id, "project_isolation": projects, "without_hooks": without_hooks,
-            "verified_skills": len(sources), "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts}
+            "verified_skills": len(sources), "delivered_skills": sorted(sources),
+            "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts}
 
 
 if __name__ == "__main__":
