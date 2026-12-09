@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="370" viewBox="0 0 600 370" role="img" aria-labelledby="title desc" font-family="DejaVu Sans, Arial, sans-serif">
+  <title id="title">Медианы времени локального хука fstack</title>
+  <desc id="desc">0.2.20 и 0.3.0, по 202 вызова на сценарий для версии. Обычный запрос: 1,74 и 1,45 мс; Явное включение: 2,01 и 1,64 мс; Продолжение: 1,84 и 1,54 мс. Сравнение не включает модель.</desc>
+  <rect x="1" y="1" width="598" height="368" rx="22" fill="#F5F7FC" stroke="#D3DAEB" stroke-width="2"/>
+  <rect x="1" y="1" width="598" height="99" rx="22" fill="#18223C"/>
+  <path d="M1 78H599V101H1z" fill="#18223C"/>
+  <text x="26" y="28" fill="#ACC6FC" font-weight="700" font-size="15">LINUX · 202 ВЫЗОВА НА СЦЕНАРИЙ ДЛЯ ВЕРСИИ</text>
+  <text x="26" y="72" fill="#FFFFFF" font-size="30" font-weight="700">Сколько занимает хук</text>
+  <rect x="26" y="119" width="28" height="10" rx="5" fill="#B2C2DF"/>
+  <text x="62" y="130" fill="#354566" font-size="16">0.2.20</text>
+  <rect x="137" y="119" width="28" height="10" rx="5" fill="#4168B2"/>
+  <text x="173" y="130" fill="#354566" font-size="16">0.3.0</text>
+  <text x="570" y="130" fill="#354566" font-size="16" text-anchor="end">Медиана, мс</text>
+  <text x="26" y="176" fill="#18223C" font-size="17" font-weight="700">Обычный запрос</text>
+  <rect x="254" y="152" width="203.5" height="13" rx="4" fill="#B2C2DF"/>
+  <text x="466.5" y="164" fill="#18223C" font-size="14" font-weight="700">1,74</text>
+  <rect x="254" y="171" width="169.1" height="13" rx="4" fill="#4168B2"/>
+  <text x="432.1" y="183" fill="#18223C" font-size="14" font-weight="700">1,45</text>
+  <text x="26" y="231" fill="#18223C" font-size="17" font-weight="700">Явное включение</text>
+  <rect x="254" y="207" width="234.4" height="13" rx="4" fill="#B2C2DF"/>
+  <text x="497.4" y="219" fill="#18223C" font-size="14" font-weight="700">2,01</text>
+  <rect x="254" y="226" width="191.7" height="13" rx="4" fill="#4168B2"/>
+  <text x="454.7" y="238" fill="#18223C" font-size="14" font-weight="700">1,64</text>
+  <text x="26" y="286" fill="#18223C" font-size="17" font-weight="700">Продолжение</text>
+  <rect x="254" y="262" width="214.1" height="13" rx="4" fill="#B2C2DF"/>
+  <text x="477.1" y="274" fill="#18223C" font-size="14" font-weight="700">1,84</text>
+  <rect x="254" y="281" width="179.8" height="13" rx="4" fill="#4168B2"/>
+  <text x="442.8" y="293" fill="#18223C" font-size="14" font-weight="700">1,54</text>
+  <path d="M26 303H574" stroke="#D3DAEB" stroke-width="2"/>
+  <text x="26" y="329" fill="#354566" font-size="16">Старт процесса, ввод-вывод и проверка ответа.</text>
+  <text x="26" y="353" fill="#354566" font-size="16">Не включает модель, сеть и интерфейс Codex.</text>
+</svg>
