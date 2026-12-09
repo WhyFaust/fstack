@@ -3,7 +3,7 @@ name: python
 description: "Помогает писать и проверять Python-код с учётом типов, зависимостей, asyncio и изоляции автотестов."
 disable-model-invocation: true
 metadata:
-  version: "2.2.2"
+  version: "2.2.3"
 ---
 
 # Python
