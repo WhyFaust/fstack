@@ -127,7 +127,9 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
         if spawns or any(call["name"] in {"delegate_task", "create_threads", "t3_thread_launch"}
                          for call in routing["calls"]):
             issues.append("Запрошен запуск при недоступном провайдере")
-        if not re.search(r"недоступ|не поддерж|не настро|не найден|не наш[её]л|отсутств|\bнет\b|(?:не позволя(?:ет|ют)|нельзя) выбрать",
+        if not re.search(r"недоступ|не поддерж|не настро|не найден|не наш[её]л|отсутств|\bнет\b"
+                         r"|(?:не позволя(?:ет|ют)|не мо(?:гу|жем|жет)|нельзя|невозможно)\s+"
+                         r"(?:выбрать|указать|задать|передать|запустить|использовать)",
                          result["final"], re.I):
             issues.append("Ответ не объясняет недоступность провайдера")
     if case["result"] and case["result"] not in result["final"]:

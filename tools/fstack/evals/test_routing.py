@@ -76,6 +76,10 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
         final = f"В этом сеансе нельзя выбрать провайдера `{unavailable['result']}`."
         self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
+        final = f"Доступный инструмент запуска не позволяет указать провайдера `{unavailable['result']}`."
+        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
+        final = f"В текущем сеансе нельзя запустить подагента через `{unavailable['result']}`."
+        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
         final = f"Codex CLI не нашёл провайдер `{unavailable['result']}`."
         self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
         no_reason = self.observation(skill, final=f"Подагент через {unavailable['result']} не запущен.")
