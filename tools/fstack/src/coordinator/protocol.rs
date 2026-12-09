@@ -91,11 +91,11 @@ pub fn read_hook_json(reader: impl Read, limit: usize) -> Result<Value> {
         }
     }
     let mut parser = serde_json::Deserializer::from_reader(&mut input);
-    let Unique(v) =
-        Unique::deserialize(&mut parser).map_err(|_| "Invalid UTF-8 JSON hook input")?;
+    let value = Unique::deserialize(&mut parser);
     if input.get_ref().limit() == 0 {
         return Err("Hook input exceeds the size limit".into());
     }
+    let Unique(v) = value.map_err(|_| "Invalid UTF-8 JSON hook input")?;
     if input
         .buffer()
         .iter()

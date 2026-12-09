@@ -51,17 +51,23 @@ if (!(Test-RuntimeFile $binary)) {
         $staging = [IO.Path]::Combine($directory, '.download-' + [Guid]::NewGuid().ToString('N'))
         [void][IO.Directory]::CreateDirectory($staging)
         try {
-            foreach ($suffix in @('.sha256', '')) {
-                $download = [IO.Path]::Combine($staging, "$asset$suffix")
-                $timeout = if ($prepareSession) {
-                    if ($suffix) { 3 } else { 10 }
-                } elseif ($suffix) { 10 } else { 45 }
-                & $curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --connect-timeout 10 --max-time $timeout "$url$suffix" --output $download
-                if ($LASTEXITCODE -ne 0) { throw "fstack: download failed ($LASTEXITCODE)" }
-            }
             $download = [IO.Path]::Combine($staging, $asset)
+            $checksumPath = "$download.sha256"
+            $checksumTimeout = if ($prepareSession) { 3 } else { 10 }
+            $binaryTimeout = if ($prepareSession) { 10 } else { 45 }
+            $transfer = @('--proto', '=https', '--proto-redir', '=https', '--fail', '--silent', '--show-error', '--location', '--connect-timeout', '10')
+            $curlVersion = @(& $curl -q --version)
+            $supportsParallel = $curlVersion -and $curlVersion[0] -match '^curl (\d+\.\d+\.\d+)\b' -and [version]$Matches[1] -ge [version]'7.66.0'
+            if ($supportsParallel) {
+                & $curl -q --parallel --fail-early @transfer --max-time $checksumTimeout "$url.sha256" --output $checksumPath --next @transfer --max-time $binaryTimeout $url --output $download
+            } else {
+                & $curl -q @transfer --max-time $checksumTimeout "$url.sha256" --output $checksumPath
+                if ($LASTEXITCODE -ne 0) { throw "fstack: download failed ($LASTEXITCODE)" }
+                & $curl -q @transfer --max-time $binaryTimeout $url --output $download
+            }
+            if ($LASTEXITCODE -ne 0) { throw "fstack: download failed ($LASTEXITCODE)" }
             $digest = Get-RuntimeHash $download
-            $checksum = [IO.File]::ReadAllText([IO.Path]::Combine($staging, "$asset.sha256")).TrimEnd("`r", "`n")
+            $checksum = [IO.File]::ReadAllText($checksumPath).TrimEnd("`r", "`n")
             if ($checksum -cne "$digest  $asset" -or ([IO.FileInfo]::new($download)).Length -eq 0) {
                 throw 'fstack: runtime checksum mismatch'
             }

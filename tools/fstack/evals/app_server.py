@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -263,6 +264,7 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
         raise ClientError("Не найден единственный журнал проверки маршрута")
     calls, skills, replies = [], [], []
     wait_calls = set()
+    encrypted_senders = set()
     with logs[0].open(encoding="utf-8") as stream:
         for line in stream:
             row = json.loads(line)
@@ -278,7 +280,10 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
                     wait_calls.add(item["call_id"])
                 calls.append(call)
             elif item["type"] == "agent_message" and item.get("recipient") == "/root":
-                replies.append(" ".join(part.get("text", "") for part in item["content"]))
+                content = item["content"]
+                replies.append(" ".join(part.get("text", "") for part in content))
+                if item.get("author") and any(part.get("encrypted_content") for part in content):
+                    encrypted_senders.add(item["author"])
             elif item["type"] == "function_call_output" and item["call_id"] in wait_calls:
                 output = item["output"]
                 replies.append(output if isinstance(output, str) else json.dumps(output, ensure_ascii=False))
@@ -287,13 +292,21 @@ def routing_evidence(home: Path, thread_id: str) -> dict:
                     match = re.match(r"<skill>\s*<name>([^<]+)</name>", part.get("text", "").lstrip())
                     if match:
                         skills.append(match.group(1))
-    return {"calls": calls, "skills_supplied": skills, "replies": replies}
+    return {"calls": calls, "skills_supplied": skills, "replies": replies,
+            "encrypted_senders": sorted(encrypted_senders)}
 
 
 def run(executable: str, home: Path, workspace: Path, prompt: str, instructions: str,
         model: str, effort: str, timeout: int, *, capture_routing: bool = False) -> dict:
     start = time.monotonic()
     deadline = start + timeout
+    deadline_utc = datetime.now(timezone.utc) + timedelta(seconds=timeout)
+    instructions = "\n".join(filter(None, (instructions, (
+        f"Раннер ограничивает запуск {timeout} с от старта клиента. Срок остановки "
+        f"{deadline_utc.isoformat(timespec='seconds')}. Учитывай оставшееся время. "
+        "При внешней блокировке начни отдельную строку с «Блокировка среды:» и укажи "
+        "наблюдение и шаг для продолжения. Укажи только данные, нужные для диагностики."
+    ))))
     result = {"status": "environment_error", "requested_model": model, "requested_effort": effort,
               "usage": {}, "reroutes": [], "items": [], "errors": [], "final": ""}
     server = Server(executable, home, workspace)
@@ -355,10 +368,19 @@ def run(executable: str, home: Path, workspace: Path, prompt: str, instructions:
         if thread_id and turn_id:
             with contextlib.suppress(Exception):
                 server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, time.monotonic() + 5)
+        for message in server.pending:
+            observe(result, message)
+        replies = [entry["item"]["text"] for entry in result["items"]
+                   if entry["threadId"] == thread_id and entry["item"]["type"] == "agentMessage"]
+        if replies:
+            result["partial_answer"] = replies[-1]
     except (ClientError, OSError, KeyError, ValueError) as exc:
         result["error"] = str(exc)
         result["status"] = "environment_error"
     finally:
         server.close()
         result["elapsed_seconds"] = round(time.monotonic() - start, 3)
+    reply = result.get("partial_answer") or result["final"]
+    if blocker := re.search(r"(?m)^Блокировка среды:[ \t]*([^\r\n]{1,512})(?:[^\r\n]*)$", reply):
+        result["reported_blocker"] = blocker[1].strip()
     return result

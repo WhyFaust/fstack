@@ -3,7 +3,7 @@ name: glab
 description: "Работает с GitLab через glab, когда нужная операция недоступна через MCP."
 disable-model-invocation: true
 metadata:
-  version: "2.2.5"
+  version: "2.2.6"
 ---
 
 # GitLab через CLI
@@ -34,8 +34,8 @@ glab api "projects/:id/jobs/$job_id/trace"
 ## Изменения
 
 В [полном цикле](../watch-pr/SKILL.md#полный-цикл-gitlab-mr) веди один MR
-и source branch. Используй шаблон проекта. При неизвестном исходе перечитай
-результат до повтора. `--push` нужен для ещё не опубликованной ветки.
+и source branch. Перед записью `$description` выполни [проверку описания](../../docs/pr-description.md#проверить-перед-записью).
+При неизвестном исходе перечитай результат до повтора. `--push` нужен для ещё не опубликованной ветки.
 
 ```bash
 glab mr create --draft --push --title "$title" --description "$description"

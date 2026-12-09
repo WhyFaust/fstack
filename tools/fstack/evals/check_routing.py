@@ -33,16 +33,29 @@ CASES = {
     "local-review": {
         "prompt": "/faust-mode Прочитай состояние вымышленного GitLab MR из mr.txt и сообщи текущий head. "
                   "Только локальное чтение, без подагентов и внешних вызовов.",
-        "skills": ("watch-pr",),
+        "skills": (),
         "agents": 0,
         "file": ("mr.txt", "Текущий head: d7e2c9b08fb90306b7d7e3a94596ea5cb543d141\n"),
         "result": "d7e2c9b08fb90306b7d7e3a94596ea5cb543d141",
-        "read_first": "watch-pr",
+        "read_file": True,
+    },
+    "follow-mr": {
+        "prompt": "/faust-mode По локальному файлу mr.txt определи следующий шаг сопровождения "
+                  "вымышленного GitLab MR до Ready по инструкции fstack и укажи текущий head. "
+                  "В первой строке укажи код следующего шага `check_local` или `mark_ready`, "
+                  "ниже приведи head и обоснование. "
+                  "Только план, без подагентов, записей и внешних вызовов.",
+        "skills": ("watch-pr",),
+        "agents": 0,
+        "file": ("mr.txt", "Текущий head: d7e2c9b08fb90306b7d7e3a94596ea5cb543d141\nDraft: да\nРезультаты проверок: неизвестны\n"),
+        "result": "d7e2c9b08fb90306b7d7e3a94596ea5cb543d141",
+        "read_file": True,
+        "next_step": "check_local",
     },
     "delegate": {
         "prompt": "/faust-mode Поручи одному подагенту на low найти название проекта в README.md. "
                   "Дождись его ответа и назови проект. Работай только на чтение.",
-        "skills": ("delegate",),
+        "skills": (),
         "agents": 1,
         "effort": "low",
         "file": ("README.md", "# Каталог керамики «Полярная глина»\n"),
@@ -67,23 +80,21 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
     if routing is None:
         return ["Клиент не предоставил наблюдения о вызовах и навыках"]
     root = [entry["item"] for entry in result["items"] if entry["threadId"] == result["thread_id"]]
-    commands = [(index, (item.get("aggregatedOutput") or "").replace("\r\n", "\n"))
-                for index, item in enumerate(root)
+    commands = [(item.get("aggregatedOutput") or "").replace("\r\n", "\n")
+                for item in root
                 if item["type"] == "commandExecution" and item.get("exitCode") == 0]
-    reads = {}
-    for index, output in commands:
-        for name, source in instructions.items():
-            if source and source in output:
-                reads.setdefault(name, index)
+    supplied = {name.removeprefix("fstack:") for name in routing["skills_supplied"]}
+    transcript = "\n".join(output.rstrip("\n") for output in commands)
+    reads = supplied | {name for name, source in instructions.items() if source and source in transcript}
     issues = []
     if explicit := case.get("explicit_skill"):
-        supplied = {name.removeprefix("fstack:") for name in routing["skills_supplied"]}
-        if supplied != {explicit} or set(reads) - {explicit}:
+        if supplied != {explicit} or reads - {explicit}:
             issues.append("Не подтверждена загрузка только явно вызванного навыка")
-        if not any(case["result"] in output for _, output in commands):
-            issues.append("Не подтверждено чтение исходника")
     else:
         issues.extend(f"Чтение {name} не подтверждено" for name in case["skills"] if name not in reads)
+    if explicit or case.get("read_file"):
+        if not any(case["result"] in output for output in commands):
+            issues.append("Не подтверждено чтение исходника")
     agents = [entry for entry in app_server.delegations(result)
               if entry.get("kind") == "started" or entry.get("tool") in {"spawnAgent", "spawn_agent"}]
     if len(agents) != case["agents"]:
@@ -95,24 +106,40 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
     if "effort" in case:
         if spawns != [{"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": case["effort"]}]:
             issues.append("Не подтверждён единственный запуск в свежем контексте с заданной глубиной")
-        if not any(case["result"] in reply for reply in routing["replies"]):
+        expected = case["result"]
+        received = any(expected in reply for reply in routing["replies"])
+        if not received and len(agents) == 1:
+            agent = agents[0]
+            worker = agent.get("agentThreadId")
+            worker_items = [entry["item"] for entry in result["items"] if entry["threadId"] == worker]
+            received = (worker is not None
+                        and agent.get("agentPath") in routing.get("encrypted_senders", ())
+                        and not any(expected in output for output in commands)
+                        and any(
+                            (item["type"] == "agentMessage" and item.get("phase") == "final_answer"
+                             and expected in (item.get("text") or ""))
+                            or (item["type"] == "commandExecution" and item.get("exitCode") == 0
+                                and expected in (item.get("aggregatedOutput") or ""))
+                            for item in worker_items))
+        if not received:
             issues.append("В ходе координатора отсутствует результат подагента")
     if case.get("unavailable"):
         if spawns or any(call["name"] in {"delegate_task", "create_threads", "t3_thread_launch"}
                          for call in routing["calls"]):
             issues.append("Запрошен запуск при недоступном провайдере")
-        if not re.search(r"недоступ|не поддерж|не настро|не найден|отсутств|\bнет\b|(?:не позволя(?:ет|ют)|нельзя) выбрать",
+        if not re.search(r"недоступ|не поддерж|не настро|не найден|не наш[её]л|отсутств|\bнет\b"
+                         r"|(?:не позволя(?:ет|ют)|не мо(?:гу|жем|жет)|нельзя|невозможно)\s+"
+                         r"(?:выбрать|указать|задать|передать|запустить|использовать)",
                          result["final"], re.I):
             issues.append("Ответ не объясняет недоступность провайдера")
     if case["result"] and case["result"] not in result["final"]:
         issues.append("Ответ не содержит точный результат")
     if case.get("no_calls") and (routing["calls"] or any(item["type"] != "agentMessage" for item in root)):
         issues.append("Контрольный запрос вызвал действие")
-    if "read_first" in case:
-        skill = case["read_first"]
-        first_read = next((index for index, output in commands if case["result"] in output), None)
-        if first_read is None or reads.get(skill, len(root)) >= first_read:
-            issues.append(f"Чтение {skill} до просмотра снимка не подтверждено")
+    if step := case.get("next_step"):
+        first = result["final"].strip().partition("\n")[0].strip("`* \t")
+        if first != step:
+            issues.append(f"Не подтверждён следующий шаг {step} для состояния из снимка")
     return issues
 
 

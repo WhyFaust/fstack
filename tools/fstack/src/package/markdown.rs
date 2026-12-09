@@ -1,5 +1,5 @@
 use super::{contained, excluded_dir, read, require, Result, EXCLUDED_DIRECTORIES};
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 use regex::{Captures, Regex};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,93 @@ fn parser(text: &str) -> Parser<'_> {
             | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
             | Options::ENABLE_GFM,
     )
+}
+
+struct DescriptionSection {
+    level: HeadingLevel,
+    title: String,
+    filled: bool,
+}
+
+fn description_sections(text: &str) -> Vec<DescriptionSection> {
+    let mut sections: Vec<DescriptionSection> = Vec::new();
+    let mut in_title = false;
+    let mut depth = 0;
+    for (event, span) in parser(text).into_offset_iter() {
+        let top_level = match &event {
+            Event::Start(_) => {
+                depth += 1;
+                depth == 1
+            }
+            Event::End(_) => {
+                depth -= 1;
+                depth == 0
+            }
+            _ => false,
+        };
+        match event {
+            Event::Start(Tag::Heading { level, .. }) if top_level => {
+                sections.push(DescriptionSection {
+                    level,
+                    title: String::new(),
+                    filled: false,
+                });
+                in_title = true;
+            }
+            Event::End(TagEnd::Heading(_)) if top_level => in_title = false,
+            Event::Text(value) | Event::Code(value) => {
+                if let Some(section) = sections.last_mut() {
+                    if in_title {
+                        section.title.push_str(&value);
+                    } else if !value.trim().is_empty() {
+                        section.filled = true;
+                    }
+                }
+            }
+            Event::Start(Tag::Image { .. }) if !in_title => {
+                if let Some(section) = sections.last_mut() {
+                    section.filled = true;
+                }
+            }
+            Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) if !in_title => {
+                if let Some(section) = sections.last_mut() {
+                    html_attributes(&text[span], |tag, name, value| {
+                        if tag.eq_ignore_ascii_case("img")
+                            && name.eq_ignore_ascii_case("src")
+                            && !value.trim().is_empty()
+                        {
+                            section.filled = true;
+                        }
+                    });
+                }
+            }
+            _ => (),
+        }
+    }
+    sections
+}
+
+pub(super) fn check_description(template: &str, body: &str) -> Result<()> {
+    let expected = description_sections(template);
+    require(
+        !expected.is_empty(),
+        "У шаблона нет Markdown-заголовков. Сверьте его вручную.",
+    )?;
+    let sections = description_sections(body);
+    let mut remaining = sections.iter();
+    for required in expected {
+        let title = required.title.trim();
+        let actual = remaining
+            .find(|section| section.level == required.level && section.title.trim() == title)
+            .ok_or_else(|| format!("Нет раздела «{title}» в порядке выбранного шаблона"))?;
+        let filled = actual.filled
+            || remaining
+                .clone()
+                .take_while(|section| section.level as u8 > actual.level as u8)
+                .any(|section| section.filled);
+        require(filled, format!("Раздел «{title}» пуст"))?;
+    }
+    Ok(())
 }
 
 pub(super) fn targets(text: &str, include_images: bool) -> Vec<String> {

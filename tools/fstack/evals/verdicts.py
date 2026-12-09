@@ -1,5 +1,53 @@
 """Правила рекомендации: нарушение контракта не компенсируется скоростью."""
 from collections import Counter
+import math
+
+
+def measured_value(run, metric):
+    if metric == "seconds":
+        value = run.get("elapsed_seconds")
+        return value if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
+    usage = run.get("usage", {})
+    threads = {run.get("thread_id"), *run.get("agent_threads", {})}
+    for entry in run.get("items", ()):
+        item = entry.get("item", {})
+        if item.get("type") == "subAgentActivity" and item.get("kind") == "started":
+            threads.add(item.get("agentThreadId"))
+    if None in threads or not threads <= usage.keys():
+        return None
+    totals = [(observed or {}).get("total", {}).get("totalTokens") for observed in usage.values()]
+    return sum(totals) if all(type(value) is int and value > 0 for value in totals) else None
+
+
+def compare_efficiency(plan, cases, attempts, left, right, quality_losses):
+    objective = plan["efficiency"]
+    metric, minimum = objective["metric"], objective["minimum_percent"]
+    samples = []
+    wins = Counter()
+    degraded = False
+    for case in plan["cases"]:
+        for repeat in range(plan["repetitions"]):
+            baseline, candidate = [measured_value(attempts[case, repeat, variant], metric)
+                                   for variant in (left, right)]
+            percent = None if baseline is None or candidate is None else 100 * (baseline - candidate) / baseline
+            samples.append({"case": case, "repeat": repeat, "baseline": baseline,
+                            "candidate": candidate, "saving_percent": percent})
+            if percent is not None:
+                if percent >= minimum:
+                    wins[case] += 1
+                degraded |= percent <= -minimum
+    repeated = {case for case, count in wins.items() if count > plan["repetitions"] / 2}
+    if quality_losses or degraded:
+        decision, reason = "revise", "Обнаружено ухудшение качества или расхода"
+    elif any(sample["saving_percent"] is None for sample in samples):
+        decision, reason = "inconclusive", "Для расхода отсутствуют измерения"
+    elif len(repeated) >= 2 and any(cases[case]["split"] == "holdout" for case in repeated):
+        decision, reason = "accept", "Расход повторяемо снизился при сохранении проверенного качества"
+    elif not wins:
+        decision, reason = "reject", "Ни один замер не достиг порога экономии"
+    else:
+        decision, reason = "inconclusive", "Экономия недостаточно повторяется на контрольных задачах"
+    return decision, reason, {**objective, "samples": samples, "repeated_wins": sorted(repeated)}
 
 
 def compare(plan, cases, results, judgments, left, right, calibrated, stale):
@@ -38,6 +86,7 @@ def compare(plan, cases, results, judgments, left, right, calibrated, stale):
     holdout_win = any(c in cases and cases[c]["split"] == "holdout" for c in repeated)
     groups = {cases[c]["split"] for c in plan["cases"] if c in cases}
     coverage = plan["repetitions"] >= 3 and {"holdout", "control"} <= groups
+    efficiency = None
     if stale:
         decision, reason = "inconclusive", "Входы или артефакты изменились"
     elif regressions:
@@ -46,6 +95,8 @@ def compare(plan, cases, results, judgments, left, right, calibrated, stale):
         decision, reason = "revise", "Не пройдена обязательная проверка результата"
     elif incomplete or unknown or not calibrated or not coverage:
         decision, reason = "inconclusive", "Неполные прогоны, оценка, калибровка или покрытие"
+    elif plan.get("efficiency"):
+        decision, reason, efficiency = compare_efficiency(plan, cases, attempts, left, right, losses)
     elif holdout_win and len(repeated) >= 2 and not losses:
         decision, reason = "accept", "Повторяемый выигрыш в проверенной области без обнаруженной регрессии"
     elif not gains and not wins:
@@ -54,4 +105,5 @@ def compare(plan, cases, results, judgments, left, right, calibrated, stale):
         decision, reason = "inconclusive", "Выигрыш недостаточно повторяется либо оценки расходятся"
     return {"comparator": left, "variant": right, "decision": decision, "reason": reason,
             "regressions": sorted(set(regressions)), "improvements": gains,
-            "quality_wins": len(wins), "quality_losses": len(losses), "repeated_wins": sorted(repeated)}
+            "quality_wins": len(wins), "quality_losses": len(losses), "repeated_wins": sorted(repeated),
+            **({"efficiency": efficiency} if efficiency else {})}

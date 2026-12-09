@@ -179,6 +179,110 @@ impl Runtime {
 }
 
 #[test]
+fn description_policy_reaches_direct_requests_coordinators_and_workers() {
+    let runtime = Runtime::new();
+    let guide = runtime.root.join("docs/pr-description.md");
+    for (event, fields) in [
+        ("UserPromptSubmit", json!({"prompt": "Опубликуй MR"})),
+        (
+            "UserPromptSubmit",
+            json!({"prompt": "/faust-mode Обнови описание MR"}),
+        ),
+        (
+            "SubagentStart",
+            json!({"agent_id":"worker","agent_type":"worker"}),
+        ),
+    ] {
+        let mut input = json!({"hook_event_name":event,"session_id":"test-session",
+            "turn_id":"test-turn","cwd":runtime.project});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let value = runtime.json(&["hook", event], Some(input));
+        let context = value["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(
+            context.contains(guide.to_str().unwrap()),
+            "{event}: {context}"
+        );
+    }
+}
+
+#[test]
+fn description_check_accepts_screenshot_and_rejects_empty_or_reordered_sections() {
+    let runtime = Runtime::new();
+    let description = runtime.project.join("description.md");
+    let why = "## Зачем\nПокупатель теряет корзину при возврате назад.\n\n";
+    let how = "## Как\nКорзина восстанавливается после возврата.\n\n";
+    let proof = "## Доказательства\n![Корзина с тремя товарами после возврата](/uploads/example/cart.png)\n";
+    fs::write(&description, format!("{why}{how}{proof}")).unwrap();
+    runtime.call(&["check-description", description.to_str().unwrap()], None);
+
+    let template = runtime.project.join("template.md");
+    fs::write(&template, "## Контекст\n\n## Результат\n\n### Интерфейс\n").unwrap();
+    fs::write(&description, "## Контекст\nКорзина.\n\n## Результат\n\n### Интерфейс\n<img src=\"/uploads/cart.png\" alt=\"Корзина после возврата\">\n").unwrap();
+    runtime.call(
+        &[
+            "check-description",
+            description.to_str().unwrap(),
+            template.to_str().unwrap(),
+        ],
+        None,
+    );
+
+    for (body, expected) in [
+        (format!("{why}{how}"), "Нет раздела «Доказательства»"),
+        (
+            format!("{why}{how}{proof}")
+                .lines()
+                .map(|line| format!("> {line}\n"))
+                .collect(),
+            "Нет раздела «Зачем»",
+        ),
+        (
+            format!("{why}{how}## Доказательства\n<!-- Приложите кадр -->"),
+            "Раздел «Доказательства» пуст",
+        ),
+        (format!("{how}{why}{proof}"), "Нет раздела «Как»"),
+    ] {
+        fs::write(&description, body).unwrap();
+        let result = Command::new(&runtime.binary)
+            .arg("--package")
+            .arg(&runtime.root)
+            .arg("check-description")
+            .arg(&description)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+    }
+}
+
+#[test]
+fn oversized_prompt_warns_without_overwriting_chat_mode() {
+    let runtime = Runtime::new();
+    let submit = |prompt: String| {
+        let payload = json!({"hook_event_name":"UserPromptSubmit","session_id":"test-session",
+            "turn_id":"test-turn","cwd":runtime.project,"prompt":prompt});
+        runtime.json(&["hook", "UserPromptSubmit"], Some(payload))
+    };
+    let context = |result: Value| {
+        result["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(context(submit("/faust-mode".into())).contains("включён"));
+    let large = submit(format!("/faust-mode-off\n{}", "x".repeat(2_097_152)));
+    assert!(large["systemMessage"].as_str().unwrap().contains("2 МиБ"));
+    assert!(large.get("hookSpecificOutput").is_none());
+    assert!(context(submit("Продолжи".into())).contains("включён"));
+    assert!(context(submit("/faust-mode-off".into())).contains("выключен"));
+}
+
+#[test]
 fn explicit_profile_and_cache_work_without_a_home_directory() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -354,7 +458,8 @@ fn relocated_native_package_runs_without_python_cargo_or_path_tools() {
             .to_str()
             .unwrap()
     ));
-    assert!(context.contains("model-check —"));
+    assert!(context.contains(runtime.root.join("docs/skills.md").to_str().unwrap()));
+    assert_eq!(context.lines().count(), 1);
     assert!(!runtime.codex_home.join("fstack/memory").exists());
 }
 
@@ -493,14 +598,14 @@ fn prompt_hook_reports_cold_runtime_and_accepts_activation_after_installation() 
             .as_str()
             .unwrap();
         assert!(context.contains(skill.to_str().unwrap()));
-        assert_eq!(context.contains(description), turn == "retry");
+        assert!(context.contains(catalog.to_str().unwrap()));
+        assert!(!context.contains(description));
     }
     fs::remove_file(&catalog).unwrap();
     let result = prompt("missing-catalog", "/faust-mode");
     let context = result["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    assert!(context.contains("Хук не смог прочитать индекс"));
     assert!(context.contains(catalog.to_str().unwrap()));
 }
 
@@ -520,21 +625,33 @@ fn launcher_verifies_the_selected_release_asset_before_installing() {
             .arg(r#"
                 $curl = [IO.Path]::Combine($env:SystemRoot, 'System32', 'curl.exe')
                 Set-Item -LiteralPath ('function:' + $curl) -Value {
-                    $path = $args[-1]
-                    $checksum = $path.EndsWith('.sha256')
-                    $time = if ($env:FSTACK_TEST_OPERATION -eq '-PrepareSession') {
-                        if ($checksum) { '3' } else { '10' }
-                    } else {
-                        if ($checksum) { '10' } else { '45' }
-                    }
-                    if ($args[[array]::IndexOf($args, '--max-time') + 1] -ne $time) {
-                        throw 'Unexpected download budget'
-                    }
-                    $content = if ($checksum) {
-                        $env:FSTACK_TEST_DIGEST + '  ' + [IO.Path]::GetFileNameWithoutExtension($path)
-                    } else { 'fixture runtime' }
-                    [IO.File]::WriteAllText($path, $content)
                     $global:LASTEXITCODE = 0
+                    if ($args -contains '--version') {
+                        if ($env:FSTACK_TEST_OPERATION -eq '-PrepareSession') { 'curl 8.5.0 (Windows)' }
+                        else { 'curl 7.65.0 (Windows)' }
+                        return
+                    }
+                    $prepare = $env:FSTACK_TEST_OPERATION -eq '-PrepareSession'
+                    if ($prepare -ne ($args -contains '--parallel')) { throw 'Unexpected transport mode' }
+                    if ($prepare -and !$args.Contains('--fail-early')) { throw 'Expected fail-early' }
+                    $timeouts = @()
+                    for ($i = 0; $i -lt $args.Count; $i++) {
+                        if ($args[$i] -eq '--max-time') { $timeouts += $args[$i + 1] }
+                        if ($args[$i] -ne '--output') { continue }
+                        $path = $args[$i + 1]
+                        $checksum = $path.EndsWith('.sha256')
+                        $time = if ($prepare) {
+                            if ($checksum) { '3' } else { '10' }
+                        } else {
+                            if ($checksum) { '10' } else { '45' }
+                        }
+                        if ($timeouts[-1] -ne $time) { throw 'Unexpected download budget' }
+                        $content = if ($checksum) {
+                            $env:FSTACK_TEST_DIGEST + '  ' + [IO.Path]::GetFileNameWithoutExtension($path)
+                        } else { 'fixture runtime' }
+                        [IO.File]::WriteAllText($path, $content)
+                    }
+                    if ($prepare -and $timeouts.Count -ne 2) { throw 'Expected both transfers' }
                 }
                 $PSModuleAutoLoadingPreference = 'None'
                 $launcher = [IO.Path]::Combine($env:PLUGIN_ROOT, 'launchers', 'fstack.ps1')

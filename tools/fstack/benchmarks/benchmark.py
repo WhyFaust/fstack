@@ -189,10 +189,10 @@ def run(args: argparse.Namespace) -> None:
 
         results = {
             "cold_inactive": measure(fresh("inactive", "Проверь модуль.", False, False), args.samples),
-            "explicit_activation": measure(fresh("activate", "/faust-mode Проверь модуль.", True, True), args.samples),
+            "explicit_activation": measure(fresh("activate", "/faust-mode Проверь модуль.", True, False), args.samples),
         }
         runner = HookRunner(temporary / "continuation", binary, ROOT, signals)
-        runner.invoke("/faust-mode Проверь модуль.", "setup", active=True, index=True)
+        runner.invoke("/faust-mode Проверь модуль.", "setup", active=True, index=False)
         results["warm_continuation"] = measure(
             lambda sample: lambda: runner.invoke("Продолжи проверку.", f"turn-{sample}", active=True, index=False),
             args.samples, WARMUPS["warm_continuation"],
@@ -204,7 +204,7 @@ def run(args: argparse.Namespace) -> None:
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT))
     data = {
-        "schema": 2, "kind": "coordinator", "created_at": datetime.now(timezone.utc).isoformat(),
+        "schema": 3, "kind": "coordinator", "created_at": datetime.now(timezone.utc).isoformat(),
         "revision": revision, "tracked_changes": dirty, "inputs": before,
         "binary_sha256": binary_hash,
         "build": {"toolchain": "1.90.0", "profile": "release", "locked": True,
@@ -223,8 +223,8 @@ def run(args: argparse.Namespace) -> None:
 
 
 def validate_result(data: object) -> None:
-    if not isinstance(data, dict) or data.get("schema") != 2 or data.get("kind") != "coordinator":
-        raise ValueError("Неизвестный формат результата; нужны замеры координатора schema=2")
+    if not isinstance(data, dict) or data.get("schema") not in (2, 3) or data.get("kind") != "coordinator":
+        raise ValueError("Неизвестный формат результата замера координатора")
     try:
         settings = data["settings"]
         samples, methods = settings["samples"], settings["methods"]
@@ -239,6 +239,7 @@ def validate_result(data: object) -> None:
             if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
                 raise ValueError("Не зафиксированы хэши входов или бинарника")
         for name, result in data["results"].items():
+            expected_entries = methods if data["schema"] == 2 and name == "explicit_activation" else 0
             if (result["verified"] is not True or type(result["warmups"]) is not int
                     or result["warmups"] != WARMUPS[name]
                     or not isinstance(result["samples_ms"], list)
@@ -253,7 +254,7 @@ def validate_result(data: object) -> None:
                         or re.fullmatch(r"[0-9a-f]{64}", response["response_sha256"]) is None
                         or type(response["context_bytes"]) is not int or response["context_bytes"] < 1
                         or type(response["index_entries"]) is not int
-                        or response["index_entries"] != (methods if name == "explicit_activation" else 0)):
+                        or response["index_entries"] != expected_entries):
                     raise ValueError("Не подтверждены контекст и индекс каждого ответа")
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError("Неполный или неверный формат результата") from error

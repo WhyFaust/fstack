@@ -1,5 +1,5 @@
 use super::*;
-use std::{collections::BTreeSet, fs};
+use std::fs;
 
 fn package() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -121,31 +121,25 @@ fn markdown_command_examples_preserve_the_current_mode() {
 }
 
 #[test]
-fn index_is_sent_on_activation_and_restore_but_not_every_turn() {
+fn activation_and_restore_point_to_methods_without_inlining_catalog() {
     let f = Fixture::new();
-    let skills = crate::package::skill_names(package()).unwrap();
-    let assert_index = |context: &str| {
-        let names: BTreeSet<_> = context
-            .lines()
-            .filter_map(|line| line.split_once(" — "))
-            .filter(|(name, signal)| !name.contains(' ') && !signal.is_empty())
-            .map(|(name, _)| name.to_owned())
-            .collect();
-        assert_eq!(names, skills);
-        assert!(context.contains(
-            &package()
-                .join("skills/faust-mode/SKILL.md")
-                .display()
-                .to_string()
-        ));
+    let assert_paths = |context: &str| {
+        for path in [
+            "skills/faust-mode/SKILL.md",
+            "skills/route/SKILL.md",
+            "docs/skills.md",
+        ] {
+            assert!(context.contains(&package().join(path).display().to_string()));
+        }
+        assert_eq!(context.lines().count(), 1);
     };
     let initial = f.context("SessionStart", json!({}));
     assert!(initial.contains("Режим текущего запроса сообщит UserPromptSubmit"));
     assert!(!initial.contains("SKILL.md"));
-    assert_index(&f.submit("/faust-mode"));
-    assert!(!f.submit("Продолжи").contains("model-check —"));
+    assert_paths(&f.submit("/faust-mode"));
+    assert_paths(&f.submit("Продолжи"));
     for source in ["resume", "compact"] {
-        assert_index(&f.context("SessionStart", json!({"source":source})));
+        assert_paths(&f.context("SessionStart", json!({"source":source})));
     }
     assert_eq!(
         f.context("SessionStart", json!({"session_id":"other"})),
@@ -285,6 +279,32 @@ fn compact_turn_context_uses_the_mode_of_the_same_started_turn() {
         );
         assert!(result.contains("по настройке профиля"));
         assert_eq!(result.contains("нативном Plan Mode"), plan);
+    }
+}
+
+#[test]
+fn current_turn_can_begin_before_the_recent_window() {
+    let f = Fixture::new();
+    let sessions = f.state.profile.join("sessions/2026/11/20");
+    fs::create_dir_all(&sessions).unwrap();
+    let transcript = sessions.join("rollout-2026-11-20T12-00-00-session.jsonl");
+    io::profile_state(&f.state.directory, true).unwrap();
+    fs::write(f.state.directory.join("mode-default"), "always\n").unwrap();
+    let meta = json!({"type":"session_meta","payload":{"id":"session","source":"cli"}});
+    let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn","collaboration_mode_kind":"default"}});
+    let context = json!({"type":"turn_context","payload":{"turn_id":"turn","cwd":f.repo}});
+    let other = json!({"type":"response_item","payload":{"text":"x".repeat(128 * 1024)}});
+    for (tail, active) in [
+        (format!("{other}\n{start}\n{context}\n"), true),
+        (format!("{start}\n{other}\n{context}\n"), true),
+        (format!("{start}\n{other}\n{context}"), false),
+    ] {
+        fs::write(&transcript, format!("{meta}\n{tail}")).unwrap();
+        let result = f.context(
+            "UserPromptSubmit",
+            json!({"prompt":"Проверь", "transcript_path":transcript}),
+        );
+        assert_eq!(result.contains("по настройке профиля"), active);
     }
 }
 

@@ -207,6 +207,8 @@ impl Release<'_> {
         let mut paths = vec![
             "skills",
             "docs/skills.md",
+            package::PR_DESCRIPTION_GUIDE,
+            package::PR_DESCRIPTION_TEMPLATE,
             ".agents/plugins/marketplace.json",
             "assets",
             "licenses",

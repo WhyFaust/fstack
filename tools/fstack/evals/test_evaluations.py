@@ -273,6 +273,57 @@ class DispatchContractTests(unittest.TestCase):
             judgment["verdict"]["winner"] = "tie"
         self.assertEqual(self.decide(data), "reject")
 
+    def test_equal_quality_and_repeated_efficiency_can_support_accept(self):
+        plan, cases, runs, judgments = self.fixture()
+        for judgment in judgments:
+            judgment["verdict"]["winner"] = "tie"
+        for run in runs:
+            duration = 10 if run["variant"] == "baseline" else 1
+            run.update(elapsed_seconds=duration, thread_id="root", agent_threads={"worker": {}},
+                       usage={thread: {"total": {"totalTokens": duration * 100}}
+                              for thread in ("root", "worker")})
+        for metric in ("seconds", "tokens"):
+            with self.subTest(metric=metric):
+                plan["efficiency"] = {"metric": metric, "minimum_percent": 15}
+                result = verdicts.compare(plan, cases, runs, judgments, "baseline", "candidate", True, False)
+                self.assertEqual(result["decision"], "accept")
+                self.assertEqual(result["efficiency"]["samples"][0]["saving_percent"], 90)
+        runs[-1]["usage"].pop("worker")
+        self.assertEqual(self.decide((plan, cases, runs, judgments)), "inconclusive")
+        runs[-1]["check"]["status"] = "fail"
+        self.assertEqual(self.decide((plan, cases, runs, judgments)), "revise")
+
+    def test_efficiency_does_not_hide_a_material_slowdown(self):
+        plan, cases, runs, judgments = self.fixture()
+        plan["efficiency"] = {"metric": "seconds", "minimum_percent": 15}
+        for run in runs:
+            run["elapsed_seconds"] = 10 if run["variant"] == "baseline" else 1
+        runs[-1]["elapsed_seconds"] = 13
+        self.assertEqual(self.decide((plan, cases, runs, judgments)), "revise")
+
+    def test_runner_exposes_deadline_and_retains_observed_reply_on_timeout(self):
+        with patch.object(app_server, "Server") as create:
+            server = create.return_value
+            server.pending = [{"method": "item/completed", "params": {"threadId": "root",
+                "item": {"type": "agentMessage", "text": "Проверен первый файл\nБлокировка среды: нет входных данных"}}}]
+            server.request.side_effect = [
+                {"thread": {"id": "root"}, "cwd": str(Path.cwd()), "model": "model",
+                 "reasoningEffort": "low", "approvalPolicy": "never",
+                 "activePermissionProfile": {"id": "fstack-eval"}},
+                {"turn": {"id": "turn"}}, {},
+            ]
+            server.receive.side_effect = TimeoutError("deadline")
+            result = app_server.run("codex", Path.cwd(), Path.cwd(), "Задача", "Инструкция",
+                                    "model", "low", 30)
+            instruction = server.request.call_args_list[0].args[1]["developerInstructions"]
+            self.assertIn("Инструкция", instruction)
+            self.assertIn("30 с", instruction)
+            self.assertRegex(instruction, r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00")
+            self.assertEqual(server.request.call_args.args[0], "turn/interrupt")
+            self.assertEqual(result["status"], "timeout")
+            self.assertTrue(result["partial_answer"].startswith("Проверен первый файл"))
+            self.assertEqual(result["reported_blocker"], "нет входных данных")
+
     def test_shared_critical_failure_blocks_accept_even_when_judge_prefers_candidate(self):
         data = self.fixture()
         for judgment in data[3]:
