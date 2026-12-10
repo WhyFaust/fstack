@@ -8,9 +8,9 @@ metadata:
 
 # Write and edit text
 
-[Catalog · Writing and sources](../../docs/skills.md#тексты-и-источники) · [Русский](SKILL.md)
+[Русский](SKILL.md)
 
-A quotation does not invoke a skill. Who will read this, where, and what should they understand
+Who will read this, where, and what should they understand
 or do? Default to Russian for new prose and the source language for edits. Ask the author only
 when the answer changes the result; keep the question outside the copy. Leave gaps only on request.
 

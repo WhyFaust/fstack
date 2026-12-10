@@ -8,9 +8,9 @@ metadata:
 
 # Research for text
 
-[Catalog · Writing and sources](../../docs/skills.md#тексты-и-источники) · [Русский](SKILL.md)
+[Русский](SKILL.md)
 
-A quotation does not invoke a skill. Identify the question, audience, region and period.
+Identify the question, audience, region and period.
 For timely topics without a date range, check the last 72 hours in the user's time zone.
 Disclose a wider seven-day search. Check historical facts against their own dates.
 

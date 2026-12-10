@@ -672,7 +672,6 @@ fn check_skill(root: &Path, name: &str, links: &markdown::Links, new_skill: bool
 
 fn check_editions(root: &Path, folder: &Path, new_skill: bool) -> Result<()> {
     let canonical = contained(root, folder, "SKILL.md", false)?;
-    let catalog = contained(root, root, "docs/skills.md", false)?;
     let documents = markdown::Links::new(root)?;
     let canonical_links =
         documents.navigation(&canonical, &documents.read_document(&canonical)?)?;
@@ -692,12 +691,6 @@ fn check_editions(root: &Path, folder: &Path, new_skill: bool) -> Result<()> {
             )?;
         }
         let links = documents.navigation(&path, body)?;
-        require(
-            links
-                .iter()
-                .any(|(file, anchor)| file == &catalog && !anchor.is_empty()),
-            format!("{}: нет ссылки на раздел каталога", path.display()),
-        )?;
         let edition = path.canonicalize().map_err(|e| e.to_string())?;
         if edition != canonical {
             let filename = path

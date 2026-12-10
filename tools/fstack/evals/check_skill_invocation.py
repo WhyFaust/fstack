@@ -39,12 +39,6 @@ def check_mr_route(instruction: str, coordinator: Path, watch_pr: Path, merge: P
             raise RuntimeError(f"Из watch-pr нет перехода к установленному {label}")
 
 
-def check_quote_guard(name: str, instruction: str) -> None:
-    guard = "Цитата не включает навык."
-    if guard not in " ".join(instruction.split()):
-        raise RuntimeError(f"В переданном тексте {name} нет правила для цитирования")
-
-
 class ResponsesHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if self.path != "/v1/responses":
@@ -206,6 +200,8 @@ def check_without_hooks(codex: str, home: Path, workspace: Path, provider: Threa
         server.initialize(time.monotonic() + 60)
         for label, prompt, expected in (
             ("explicit", f"$fstack:how {CONTEXT_QUESTION}", {"fstack:how"}),
+            ("ordinary", "Объясни, что делает fstack:why.", set()),
+            # Some client versions load dollar-prefixed mentions even inside backticks.
             ("quoted", "Объясни пример команды в документации: `$fstack:why`.", None),
         ):
             texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
@@ -219,9 +215,8 @@ def check_without_hooks(codex: str, home: Path, workspace: Path, provider: Threa
                 measured = context_sizes(provider.inputs[0], sources, signals)
                 if measured["hook_bytes"] or not measured["skill_body_bytes"]:
                     raise RuntimeError("Замер прямого вызова не выделил тело навыка без хуков")
-            if label == "quoted":
-                for name in loaded:
-                    check_quote_guard(name, sources[name])
+            if label == "quoted" and not loaded <= {"fstack:why"}:
+                raise RuntimeError(f"Цитата загрузила посторонний навык: {sorted(loaded)}")
             observed[label] = sorted(loaded)
     finally:
         server.close()
@@ -468,7 +463,6 @@ stream_max_retries = 0
                         f"Ожидалось {sorted(expected)}, получено {sorted(loaded)}."
                     )
                 if selected is not None:
-                    check_quote_guard(selected, sources[selected])
                     observed[selected] = len(sources[selected].encode("utf-8"))
                     for filename in optional_procedures.get(selected, ()):
                         reference = entries[selected].parent / "references" / filename
@@ -484,12 +478,11 @@ stream_max_retries = 0
                     except RuntimeError as exc:
                         raise RuntimeError(f"Запрос {prompt!r}: {exc}") from exc
 
-            quoted = "Объясни пример команды в документации: `$fstack:why`."
+            quoted = "В документации написано `/faust-mode`. Что это значит?"
             texts = turn_texts(server, provider, start_thread(server, workspace), quoted)
             check_hook_context(texts, root, signals, active=False)
-            for name, source in sources.items():
-                if any(source in text for text in texts):
-                    check_quote_guard(name, source)
+            if any(source in text for source in sources.values() for text in texts):
+                raise RuntimeError("Цитата команды координатора загрузила навык")
 
             thread_id = start_thread(server, workspace)
             texts = turn_texts(server, provider, thread_id, "/faust-mode Разберись, почему выбрали этот формат.")
