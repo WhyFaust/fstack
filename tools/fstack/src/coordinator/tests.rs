@@ -51,7 +51,7 @@ impl Fixture {
     fn context(&self, event: &str, fields: Value) -> String {
         self.hook(event, fields)["hookSpecificOutput"]["additionalContext"]
             .as_str()
-            .unwrap()
+            .unwrap_or_default()
             .to_owned()
     }
 
@@ -84,9 +84,7 @@ fn ordinary_prompts_and_quoted_commands_do_not_activate_the_coordinator() {
         "$fstack:debug task",
     ] {
         let context = f.submit(prompt);
-        assert!(context.contains("Faust-mode выключен"));
-        assert!(!context.contains("SKILL.md"));
-        assert!(!context.contains("model-check —"));
+        assert!(context.is_empty());
     }
     assert!(!f.state.directory.exists());
 }
@@ -109,7 +107,7 @@ fn aliases_are_explicit_and_chat_state_is_isolated() {
             "UserPromptSubmit",
             json!({"session_id":"another","prompt":"Продолжи"})
         )
-        .contains("выключен"));
+        .is_empty());
     assert!(f.submit("/faust-mode-off").contains("выключен"));
     assert!(f.submit("Продолжи").contains("выключен"));
 }
@@ -139,21 +137,20 @@ fn markdown_command_examples_preserve_the_current_mode() {
 }
 
 #[test]
-fn activation_and_restore_point_to_methods_without_inlining_catalog() {
+fn activation_and_restore_deliver_one_short_policy_without_the_catalog() {
     let f = Fixture::new();
     let assert_paths = |context: &str| {
-        for path in [
-            "skills/faust-mode/SKILL.md",
-            "skills/route/SKILL.md",
-            "docs/skills.md",
-        ] {
-            assert!(context.contains(&package().join(path).display().to_string()));
-        }
-        assert_eq!(context.lines().count(), 1);
+        let path = package().join("skills/faust-mode/SKILL.md");
+        let source = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+        let (_, body) = source.split_once("\n---\n").unwrap();
+        assert_eq!(context.matches(body.trim()).count(), 1);
+        assert!(context.contains(&path.display().to_string()));
+        assert!(!context.contains(&package().join("docs/skills.md").display().to_string()));
+        assert!(!context.contains("pr-description.md"));
+        assert!(!context.contains("model-check —"));
     };
     let initial = f.context("SessionStart", json!({}));
-    assert!(initial.contains("Режим текущего запроса сообщит UserPromptSubmit"));
-    assert!(!initial.contains("SKILL.md"));
+    assert!(initial.is_empty());
     assert_paths(&f.submit("/faust-mode"));
     assert_paths(&f.submit("Продолжи"));
     for source in ["resume", "compact"] {
@@ -233,14 +230,14 @@ fn profile_default_requires_a_verified_root_turn() {
         )
     };
     snapshot(json!("cli"), &f.repo, default_mode.clone());
-    assert_eq!(submit("Выполни задачу"), INACTIVE);
+    assert!(submit("Выполни задачу").is_empty());
     assert!(missing_journal()["systemMessage"].is_null());
     assert!(!f.state.directory.exists());
     io::profile_state(&f.state.directory, true).unwrap();
     let preference = f.state.directory.join("mode-default");
     fs::write(&preference, "always\n").unwrap();
     assert!(submit("Выполни задачу").contains("по настройке профиля"));
-    assert!(submit("Продолжи").contains(&package().join("docs/skills.md").display().to_string()));
+    assert!(submit("Продолжи").contains("# Faust Mode"));
     let missing = missing_journal();
     assert!(missing["systemMessage"]
         .as_str()

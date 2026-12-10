@@ -5,7 +5,7 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-use crate::{package::PR_DESCRIPTION_GUIDE, Result};
+use crate::Result;
 use message::{Activation, Context};
 use protocol::read_json;
 use serde_json::{json, Value};
@@ -108,7 +108,11 @@ impl Event {
     }
 
     fn output(self, context: Context, package: &Path) -> Value {
-        json!({"hookSpecificOutput":{"hookEventName":self.name(),"additionalContext":context.render(package)}})
+        let additional_context = context.render(package);
+        if additional_context.is_empty() {
+            return json!({});
+        }
+        json!({"hookSpecificOutput":{"hookEventName":self.name(),"additionalContext":additional_context}})
     }
 }
 
@@ -158,7 +162,7 @@ fn fallback(package: &Path, event: Event, payload: &Value) -> Value {
             Context::Active(Activation::SingleTurn, explicit_plan(payload))
         }
         (Event::Prompt, None) => Context::Inactive,
-        (Event::Session, _) => Context::Session,
+        (Event::Session, _) => Context::Quiet,
         (Event::Worker, _) => Context::Worker,
     };
     event.output(context, package)
@@ -264,8 +268,9 @@ impl Choice {
                 Context::Active(Activation::Profile, plan)
             }
             _ if recorded.is_some_and(|turn| turn.delegated) => Context::Worker,
-            Self::Resume => Context::Session,
-            Self::Automatic => Context::Inactive,
+            Self::Resume => Context::Quiet,
+            Self::Automatic if profile_auto => Context::Inactive,
+            Self::Automatic => Context::Quiet,
         }
     }
 }
@@ -278,7 +283,7 @@ pub fn run(arguments: &[OsString], package: &Path) -> Result<()> {
         return Err("Неизвестное событие координатора".into());
     };
     let payload = protocol::read_hook_json(std::io::stdin().lock(), 2_097_152);
-    let mut output = match payload {
+    let output = match payload {
         Ok(payload) => {
             let result = (|| {
                 let state = State::new(io::configured_directory("CODEX_HOME", ".codex")?)?;
@@ -300,16 +305,6 @@ pub fn run(arguments: &[OsString], package: &Path) -> Result<()> {
         }),
         Err(_) => json!({}),
     };
-    if matches!(event, Event::Prompt | Event::Worker) {
-        if let Some(extra) = output.get_mut("hookSpecificOutput") {
-            if let Some(context) = extra["additionalContext"].as_str() {
-                extra["additionalContext"] = json!(format!(
-                    "{context} При создании или обновлении описания PR/MR соблюдай шаблон и правила из {}.",
-                    package.join(PR_DESCRIPTION_GUIDE).display()
-                ));
-            }
-        }
-    }
     println!("{output}");
     Ok(())
 }

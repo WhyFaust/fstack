@@ -62,18 +62,24 @@ def inputs() -> dict[str, str]:
 
 
 def expect_context(value: object, root: PurePath, *, active: bool) -> Observation:
-    if not isinstance(value, dict) or set(value) != {"hookSpecificOutput"}:
-        raise ValueError("Хук вернул ошибку, служебное сообщение или пустой ответ")
-    output = value["hookSpecificOutput"]
-    if not isinstance(output, dict) or output.get("hookEventName") != EVENT:
-        raise ValueError("Хук вернул контекст другого события")
-    context = output.get("additionalContext")
-    if not isinstance(context, str) or not context:
-        raise ValueError("Хук не передал текст контекста")
+    if value == {} and not active:
+        context = ""
+    else:
+        if not isinstance(value, dict) or set(value) != {"hookSpecificOutput"}:
+            raise ValueError("Хук вернул неожиданный ответ или служебное сообщение")
+        output = value["hookSpecificOutput"]
+        if not isinstance(output, dict) or output.get("hookEventName") != EVENT:
+            raise ValueError("Хук вернул контекст другого события")
+        context = output.get("additionalContext")
+        if not isinstance(context, str) or not context:
+            raise ValueError("Хук не передал текст контекста")
     if active:
         if not context.startswith(ACTIVE) or INACTIVE in context:
             raise ValueError("Хук не подтвердил постоянное включение координатора")
-        for relative in ("skills/faust-mode/SKILL.md", "skills/route/SKILL.md", "docs/skills.md"):
+        paths = ["skills/faust-mode/SKILL.md"]
+        if "# Faust Mode" not in context:
+            paths += ["skills/route/SKILL.md", "docs/skills.md"]
+        for relative in paths:
             path = root / relative
             spellings = [str(path)]
             if isinstance(path, PureWindowsPath) and path.is_absolute():
@@ -85,7 +91,7 @@ def expect_context(value: object, root: PurePath, *, active: bool) -> Observatio
             alternatives = "|".join(map(re.escape, spellings))
             if not re.search(r"(?<!\S)(?:" + alternatives + r")(?=[.,;:]?(?:\s|$))", context):
                 raise ValueError("Хук потерял путь к методу или каталогу пакета")
-    elif not context.startswith(INACTIVE) or "включён faust-mode" in context:
+    elif context and (not context.startswith(INACTIVE) or "включён faust-mode" in context):
         raise ValueError("Обычный запрос самопроизвольно включил координатор")
     if any(re.fullmatch(r"[a-z0-9-]+ — .+", line) for line in context.splitlines()):
         raise ValueError("Хук передал строки каталога вместо одного пути")

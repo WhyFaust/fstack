@@ -179,35 +179,22 @@ impl Runtime {
 }
 
 #[test]
-fn description_policy_reaches_direct_requests_coordinators_and_workers() {
+fn description_policy_is_loaded_by_the_methods_that_write_it() {
     let runtime = Runtime::new();
-    let guide = runtime.root.join("docs/pr-description.md");
-    for (event, fields) in [
-        ("UserPromptSubmit", json!({"prompt": "Опубликуй MR"})),
-        (
-            "UserPromptSubmit",
-            json!({"prompt": "/faust-mode Обнови описание MR"}),
-        ),
-        (
-            "SubagentStart",
-            json!({"agent_id":"worker","agent_type":"worker"}),
-        ),
-    ] {
-        let mut input = json!({"hook_event_name":event,"session_id":"test-session",
-            "turn_id":"test-turn","cwd":runtime.project});
-        input
-            .as_object_mut()
+    for method in ["implement", "verify", "watch-pr", "glab"] {
+        let instruction = runtime.root.join("skills").join(method).join("SKILL.md");
+        assert!(fs::read_to_string(instruction)
             .unwrap()
-            .extend(fields.as_object().unwrap().clone());
-        let value = runtime.json(&["hook", event], Some(input));
-        let context = value["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap();
-        assert!(
-            context.contains(guide.to_str().unwrap()),
-            "{event}: {context}"
-        );
+            .contains("../../docs/pr-description.md"));
     }
+    let plain = runtime.json(
+        &["hook", "UserPromptSubmit"],
+        Some(json!({
+            "hook_event_name":"UserPromptSubmit","cwd":runtime.project,
+            "session_id":"description","turn_id":"turn","prompt":"Обычный запрос"
+        })),
+    );
+    assert_eq!(plain, json!({}));
 }
 
 #[test]
@@ -366,7 +353,7 @@ fn hook_replies_to_a_complete_object_while_stdin_is_open() {
         assert!(child.wait().unwrap().success());
         reader.join().unwrap();
         let reply: Value = serde_json::from_str(&reply.expect(event).unwrap()).unwrap();
-        assert_eq!(reply["hookSpecificOutput"]["hookEventName"], event);
+        assert_eq!(reply, json!({}), "{event}");
     }
 }
 
@@ -458,8 +445,8 @@ fn relocated_native_package_runs_without_python_cargo_or_path_tools() {
             .to_str()
             .unwrap()
     ));
-    assert!(context.contains(runtime.root.join("docs/skills.md").to_str().unwrap()));
-    assert_eq!(context.lines().count(), 1);
+    assert!(context.contains("# Faust Mode"));
+    assert!(!context.contains(runtime.root.join("docs/skills.md").to_str().unwrap()));
     assert!(!runtime.codex_home.join("fstack/memory").exists());
 }
 
@@ -526,9 +513,7 @@ fn startup_uses_the_cached_runtime_without_editing_personal_instructions() {
     let input = || json!({"hook_event_name": "SessionStart", "cwd": runtime.project, "session_id": "startup"});
     assert!(startup.get("async").is_none());
 
-    assert!(
-        runtime.hook(startup, Some(input()))["hookSpecificOutput"]["additionalContext"].is_string()
-    );
+    assert_eq!(runtime.hook(startup, Some(input())), json!({}));
     let instructions = runtime.codex_home.join("AGENTS.md");
     let agents = runtime.codex_home.join("agents");
     assert!(!instructions.exists());
@@ -540,9 +525,7 @@ fn startup_uses_the_cached_runtime_without_editing_personal_instructions() {
     let agent = agents.join("custom.toml");
     fs::write(&agent, b"name = \"custom\"\n").unwrap();
 
-    assert!(
-        runtime.hook(startup, Some(input()))["hookSpecificOutput"]["additionalContext"].is_string()
-    );
+    assert_eq!(runtime.hook(startup, Some(input())), json!({}));
     assert_eq!(fs::read(instructions).unwrap(), b"# User instructions\n");
     assert_eq!(fs::read(config).unwrap(), b"model = \"user-choice\"\n");
     assert_eq!(fs::read(agent).unwrap(), b"name = \"custom\"\n");
@@ -598,7 +581,8 @@ fn prompt_hook_reports_cold_runtime_and_accepts_activation_after_installation() 
             .as_str()
             .unwrap();
         assert!(context.contains(skill.to_str().unwrap()));
-        assert!(context.contains(catalog.to_str().unwrap()));
+        assert!(context.contains("# Faust Mode"));
+        assert!(!context.contains(catalog.to_str().unwrap()));
         assert!(!context.contains(description));
     }
     fs::remove_file(&catalog).unwrap();
@@ -606,7 +590,8 @@ fn prompt_hook_reports_cold_runtime_and_accepts_activation_after_installation() 
     let context = result["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    assert!(context.contains(catalog.to_str().unwrap()));
+    assert!(context.contains("# Faust Mode"));
+    assert!(!context.contains(catalog.to_str().unwrap()));
 }
 
 #[cfg(windows)]
@@ -751,12 +736,9 @@ esac
         .unwrap()
         .contains("команда не применена"));
     assert_eq!(fs::read_dir(runtime.runtime_cache()).unwrap().count(), 0);
-    assert!(start("no")["hookSpecificOutput"]["additionalContext"].is_string());
+    assert_eq!(start("no"), json!({}));
     let ordinary = submit("ready", "Продолжи без команды");
-    assert!(ordinary["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap()
-        .contains("Faust-mode выключен"));
+    assert_eq!(ordinary, json!({}));
     for (turn, prompt) in [("first", "/faust-mode"), ("second", "Продолжи")] {
         let output = submit(turn, prompt);
         assert!(output["hookSpecificOutput"]["additionalContext"]

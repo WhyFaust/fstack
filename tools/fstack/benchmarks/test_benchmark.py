@@ -207,6 +207,18 @@ class BenchmarkTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     expect_context(value, root, active=True)
 
+    def test_silent_ordinary_turn_and_inline_policy_are_measured(self):
+        root = Path("package").resolve()
+        self.assertEqual(expect_context({}, root, active=False)["context_bytes"], 0)
+        response = active_response(root)
+        value = response["hookSpecificOutput"]
+        value["additionalContext"] = "\n".join((
+            value["additionalContext"].splitlines()[0],
+            str(root / "skills/faust-mode/SKILL.md"),
+            "# Faust Mode",
+        ))
+        self.assertGreater(expect_context(response, root, active=True)["context_bytes"], 0)
+
     def test_fast_wrong_or_partial_context_is_rejected(self):
         root = Path("package").resolve()
         response = active_response(root)

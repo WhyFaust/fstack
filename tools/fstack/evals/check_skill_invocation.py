@@ -241,18 +241,23 @@ def catalog_signals(root: Path, entries: dict[str, Path]) -> dict[str, str]:
 def check_hook_context(texts: list[str], root: Path, signals: dict[str, str], *,
                        active: bool, startup_only: bool = False):
     context = "\n".join(texts)
-    mode = "В этом чате включён faust-mode" if active else "Faust-mode выключен."
-    if mode not in context:
-        raise RuntimeError(f"В контексте текущего запроса отсутствует сообщение хука {mode!r}")
-    if not active and "В этом чате включён faust-mode" in context:
-        raise RuntimeError("Обычный запрос получил приглашение активного координатора")
-    if active and any(str(root / path) not in context
-                      for path in ("skills/faust-mode/SKILL.md", "skills/route/SKILL.md", "docs/skills.md")):
-        raise RuntimeError("Активный хук не передал установленные пути координатора, маршрутизатора и каталога")
+    detected = "В этом чате включён faust-mode" in context
+    if detected != active:
+        raise RuntimeError(f"Контекст координатора: ожидался активный={active}, получен {detected}")
+    if active:
+        path = root / "skills/faust-mode/SKILL.md"
+        if str(path) not in context:
+            raise RuntimeError("Активный хук не указал файл координатора")
+        if "# Faust Mode" in context or not startup_only:
+            body = path.read_text(encoding="utf-8").split("\n---\n", 1)[1].strip()
+            if context.count(body) != 1:
+                raise RuntimeError("Активный хук не передал инструкцию ровно один раз")
+        elif any(str(root / path) not in context for path in ("skills/route/SKILL.md", "docs/skills.md")):
+            raise RuntimeError("Старый выпуск не передал пути выбора навыка")
     if startup_only:
         return
-    if str(root / "docs/pr-description.md") not in context:
-        raise RuntimeError("Хук потерял правила для создания и обновления описаний PR/MR")
+    if str(root / "docs/pr-description.md") in context or str(root / "docs/skills.md") in context:
+        raise RuntimeError("Хук передал лишний абсолютный путь к общему справочнику")
     for name, signal in signals.items():
         if f"{name} — {signal}" in context:
             raise RuntimeError(f"Хук передал строку каталога {name!r} вместе со ссылкой")
@@ -530,7 +535,7 @@ stream_max_retries = 0
                 texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
                 check_hook_context(texts, root, signals, active=active)
                 contexts[label] = context_sizes(provider.inputs[0], sources, signals)
-                if not contexts[label]["hook_bytes"] or contexts[label]["skill_body_bytes"]:
+                if bool(contexts[label]["hook_bytes"]) != active or contexts[label]["skill_body_bytes"]:
                     raise RuntimeError(f"Замер {label} не подтвердил контекст хука без тел навыков")
             without_hooks, contexts["explicit_without_hooks"] = check_without_hooks(
                 codex, home, workspace, provider, sources, signals,
