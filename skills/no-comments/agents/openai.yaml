@@ -1,0 +1,6 @@
+interface:
+  display_name: "Без лишних комментариев"
+  short_description: "Чистит комментарии без смены поведения"
+  default_prompt: "$fstack:no-comments Убери комментарии, которые пересказывают код, не меняя рабочий контракт."
+policy:
+  allow_implicit_invocation: false

@@ -31,10 +31,12 @@ def check_mr_route(instruction: str, coordinator: Path, watch_pr: Path, merge: P
     if not route or (coordinator.parent / route[1]).resolve() != watch_pr:
         raise RuntimeError("В инструкции координатора нет перехода к установленному watch-pr до сопровождения или записи")
     watch_instruction = watch_pr.read_text(encoding="utf-8")
-    for label, action in [("approval", "одобрения"), ("merge", "слияния")]:
+    for label, destination in (
+        ("approval", merge.parent / "references" / "approval.md"), ("merge", merge),
+    ):
         link = re.search(rf"\[{label}\]\(([^)#]+)(?:#[^)]+)?\)", watch_instruction)
-        if not link or (watch_pr.parent / link[1]).resolve() != merge:
-            raise RuntimeError(f"Из watch-pr нет перехода к установленному merge для {action}")
+        if not link or (watch_pr.parent / link[1]).resolve() != destination or not destination.is_file():
+            raise RuntimeError(f"Из watch-pr нет перехода к установленному {label}")
 
 
 def check_quote_guard(name: str, instruction: str) -> None:
@@ -448,6 +450,13 @@ stream_max_retries = 0
                          if name not in {"fstack:audit", "fstack:faust-mode", "fstack:why", "fstack:route"})
             cases.append(("$fstack:why По истории проекта выясни причину решения.", "fstack:why"))
             cases.append(("$fstack:faust-mode Проверь состояние существующего GitLab MR.", "fstack:faust-mode"))
+            optional_procedures = {
+                "fstack:watch-pr": ("gitlab.md", "wait.md"),
+                "fstack:merge": ("approval.md", "merge.md"),
+                "fstack:python": ("aqa.md", "collection.md", "asyncio.md"),
+                "fstack:plan": ("from-id.md", "codex.md"),
+            }
+            observed = {}
             for prompt, selected in cases:
                 texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
                 loaded = {name for name, source in sources.items() if any(source in text for text in texts)}
@@ -459,6 +468,12 @@ stream_max_retries = 0
                     )
                 if selected is not None:
                     check_quote_guard(selected, sources[selected])
+                    observed[selected] = len(sources[selected].encode("utf-8"))
+                    for filename in optional_procedures.get(selected, ()):
+                        reference = entries[selected].parent / "references" / filename
+                        body = reference.read_text(encoding="utf-8").strip()
+                        if any(body in text for text in texts):
+                            raise RuntimeError(f"Необязательная справка {filename} загружена вместе с {selected}")
                 if selected == "fstack:faust-mode":
                     instruction = next(text for text in texts if sources[selected] in text)
                     check_mr_route(instruction, entries[selected], entries["fstack:watch-pr"], entries["fstack:merge"])
@@ -577,6 +592,7 @@ stream_max_retries = 0
     return {"kind": "client-fixture", "model_run": False, "client": run("--version").strip(),
             "runtime_id": runtime_id, "project_isolation": projects, "without_hooks": without_hooks,
             "verified_skills": len(sources), "delivered_skills": sorted(sources),
+            "explicit_skill_body_utf8_bytes": observed,
             "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts,
             "continued_context_utf8_bytes": policy_history}
 

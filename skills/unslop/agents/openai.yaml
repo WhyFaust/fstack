@@ -1,0 +1,6 @@
+interface:
+  display_name: "Очистить готовый результат"
+  short_description: "Чистит готовый результат без смены смысла"
+  default_prompt: "$fstack:unslop Убери помехи из готового результата, сохранив смысл, голос и поведение."
+policy:
+  allow_implicit_invocation: false
