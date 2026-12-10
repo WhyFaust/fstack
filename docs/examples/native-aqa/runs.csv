@@ -1,0 +1,7 @@
+pair,arm,total_tokens,input_tokens,cached_input_tokens,output_tokens,seconds,first_detected,final_detected,equivalent_controls,coordinator_rereads,verify_reads
+1,plain,130434,126965,109440,3469,101.793,26,26,3,0,0
+1,fstack,110182,107954,97536,2228,61.315,26,26,3,0,0
+2,fstack,75780,73887,65024,1893,54.159,26,26,3,0,0
+2,plain,110047,107318,103040,2729,72.816,26,26,3,0,0
+3,plain,109199,106687,96640,2512,75.658,26,26,3,0,0
+3,fstack,110314,107921,98560,2393,64.857,26,26,3,0,0

@@ -39,10 +39,16 @@ fn preview(file: &mut File, bytes: u64) -> std::io::Result<String> {
     file.seek(SeekFrom::Start(start))?;
     let mut tail = Vec::new();
     file.take(TAIL_BYTES as u64).read_to_end(&mut tail)?;
-    Ok(String::from_utf8_lossy(&tail)
+    let mut text: String = String::from_utf8_lossy(&tail)
         .chars()
         .filter(|&ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
-        .collect())
+        .collect();
+    let mut start = text.len().saturating_sub(TAIL_BYTES);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text.drain(..start);
+    Ok(text)
 }
 
 pub fn run(args: &[OsString]) -> Result<i32> {
@@ -96,6 +102,18 @@ mod tests {
         assert!(shown.len() <= TAIL_BYTES);
         assert!(shown.ends_with("\nlast\tline\n"));
         assert!(!shown.contains('\x1b'));
+        assert_eq!(file.metadata().unwrap().len(), data.len() as u64);
+    }
+
+    #[test]
+    fn preview_bounds_invalid_utf8_after_replacement() {
+        let mut file = tempfile::tempfile().unwrap();
+        let data = [vec![0xff; TAIL_BYTES], b"\nlast line\n".to_vec()].concat();
+        file.write_all(&data).unwrap();
+        let shown = preview(&mut file, data.len() as u64).unwrap();
+        assert!(shown.len() <= TAIL_BYTES);
+        assert!(shown.starts_with('�'));
+        assert!(shown.ends_with("\nlast line\n"));
         assert_eq!(file.metadata().unwrap().len(), data.len() as u64);
     }
 }
