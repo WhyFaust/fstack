@@ -78,7 +78,7 @@ fn probe_runtime(binary: &Path, package: &Path) -> Result<()> {
     serde_json::to_writer(
         &mut input,
         &json!({"hook_event_name": "UserPromptSubmit", "session_id": "doctor",
-                "turn_id": "probe", "cwd": cwd, "prompt": "Проверь запуск хука."}),
+                "turn_id": "probe", "cwd": cwd, "prompt": "/faust-mode"}),
     )
     .map_err(|e| e.to_string())?;
     input.rewind().map_err(|e| e.to_string())?;
@@ -110,7 +110,7 @@ fn probe_runtime(binary: &Path, package: &Path) -> Result<()> {
             && hook["hookEventName"] == "UserPromptSubmit"
             && hook["additionalContext"]
                 .as_str()
-                .is_some_and(|text| !text.trim().is_empty()),
+                .is_some_and(|text| text.contains("включён faust-mode")),
         "хук не обработал проверочный запрос",
     )
 }

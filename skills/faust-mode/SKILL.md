@@ -14,7 +14,8 @@ metadata:
 
 Если нужен метод, открой один: Python-автотест — [python](../python/SKILL.md),
 неизвестный сбой — [debug](../debug/SKILL.md), ревью — [review](../review/SKILL.md),
-новый прогон готовых тестов — [test](../test/SKILL.md). Для других задач см.
+новый прогон готовых тестов — [test](../test/SKILL.md), новый контракт —
+[implement](../implement/SKILL.md). Для других задач см.
 [каталог](../../docs/skills.md#координация). Второй метод нужен только для отдельного риска.
 
 Перед сопровождением или записью по GitLab MR открой [$fstack:watch-pr](../watch-pr/SKILL.md).
