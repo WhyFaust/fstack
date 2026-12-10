@@ -859,3 +859,66 @@ cp "$FSTACK_TEST_FIXTURES/${1##*/}" "$3"
     fs::remove_file(fixtures.join("curl")).unwrap();
     assert!(install(&asset, fixtures.as_os_str()).status.success());
 }
+
+#[test]
+fn test_log_launcher_preserves_failure_and_does_not_replace_artifact() {
+    let runtime = Runtime::new();
+    let script = runtime.root.join(if cfg!(windows) {
+        "skills/test/scripts/test-log.ps1"
+    } else {
+        "skills/test/scripts/test-log.sh"
+    });
+    let log = runtime.project.join("report with spaces.log");
+    let child_script = runtime.project.join("produce.cmd");
+    if cfg!(windows) {
+        fs::write(
+            &child_script,
+            "@echo off\r\necho sample-result\r\necho sample-stderr 1>&2\r\nexit /b %1\r\n",
+        )
+        .unwrap();
+    }
+    let launch = |exit: &str| {
+        let mut command = if cfg!(windows) {
+            let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+            let mut command = Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"));
+            command
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&script)
+                .arg(&log)
+                .arg(&child_script)
+                .arg(exit);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.arg(&script).arg(&log).args([
+                "/bin/sh",
+                "-c",
+                "printf 'sample-result\\n'; printf 'sample-stderr\\n' >&2; exit \"$1\"",
+                "sh",
+                exit,
+            ]);
+            command
+        };
+        command.current_dir(&runtime.project).output().unwrap()
+    };
+    let failed = launch("7");
+    assert_eq!(
+        failed.status.code(),
+        Some(7),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr),
+    );
+    let complete = fs::read(&log).unwrap();
+    assert!(String::from_utf8_lossy(&complete).contains("sample-result"));
+    assert!(String::from_utf8_lossy(&complete).contains("sample-stderr"));
+    let preview = String::from_utf8_lossy(&failed.stdout);
+    assert!(preview.contains("exit=7"));
+    assert!(preview.contains("sample-result"));
+    assert!(!launch("0").status.success());
+    assert_eq!(fs::read(&log).unwrap(), complete);
+    fs::remove_file(&log).unwrap();
+    let passed = launch("0");
+    assert!(passed.status.success());
+    assert!(!String::from_utf8_lossy(&passed.stdout).contains("sample-result"));
+    assert!(String::from_utf8_lossy(&fs::read(log).unwrap()).contains("sample-result"));
+}

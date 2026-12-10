@@ -316,6 +316,21 @@ class DispatchContractTests(unittest.TestCase):
         runs[-1]["elapsed_seconds"] = 13
         self.assertEqual(self.decide((plan, cases, runs, judgments)), "revise")
 
+    def test_large_target_cannot_hide_repeatable_cost_increase_on_control(self):
+        plan, cases, runs, judgments = self.fixture()
+        plan["efficiency"] = {"metric": "tokens", "minimum_percent": 50}
+        for judgment in judgments:
+            judgment["verdict"]["winner"] = "tie"
+        for run in runs:
+            tokens = 100
+            if run["variant"] == "candidate":
+                tokens = 143 if cases[run["case"]]["split"] == "control" else 45
+            run.update(thread_id="root", usage={"root": {"total": {"totalTokens": tokens}}})
+        result = verdicts.compare(plan, cases, runs, judgments, "baseline", "candidate", True, False)
+        self.assertEqual(result["decision"], "revise")
+        self.assertEqual(result["efficiency"]["repeated_increases"],
+                         [case for case in plan["cases"] if cases[case]["split"] == "control"])
+
     def test_runner_exposes_deadline_and_retains_observed_reply_on_timeout(self):
         with patch.object(app_server, "Server") as create:
             server = create.return_value
