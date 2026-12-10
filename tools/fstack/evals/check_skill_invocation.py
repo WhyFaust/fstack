@@ -488,6 +488,22 @@ stream_max_retries = 0
                 texts = turn_texts(server, provider, thread_id, prompt)
                 check_hook_context(texts, root, signals, active=active)
 
+            # Measure the full request, not the current-turn suffix from input_texts().
+            # A prior copy in these requests is not a guarantee of retention after compaction.
+            continued = start_thread(server, workspace, ephemeral=False)
+            policy_history = []
+            for index in range(5):
+                prompt = "/faust-mode" if index == 0 else f"Продолжи задачу, шаг {index}."
+                texts = turn_texts(server, provider, continued, prompt)
+                check_hook_context(texts, root, signals, active=True)
+                payload = provider.inputs[0]
+                policy_history.append({
+                    "turn": index + 1,
+                    "full_request_hook_bytes": context_sizes(payload, sources, signals)["hook_bytes"],
+                    "current_hook_bytes": sum(len(text.encode("utf-8")) for text in texts
+                                              if text.startswith("В этом чате включён faust-mode")),
+                })
+
             manual_thread = start_thread(server, workspace, ephemeral=False)
             texts = turn_texts(server, provider, manual_thread,
                                "Проверь ручной режим на высокой глубине.", effort="ultra")
@@ -561,7 +577,8 @@ stream_max_retries = 0
     return {"kind": "client-fixture", "model_run": False, "client": run("--version").strip(),
             "runtime_id": runtime_id, "project_isolation": projects, "without_hooks": without_hooks,
             "verified_skills": len(sources), "delivered_skills": sorted(sources),
-            "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts}
+            "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts,
+            "continued_context_utf8_bytes": policy_history}
 
 
 if __name__ == "__main__":
