@@ -75,7 +75,7 @@
 | Навык | Когда применять |
 | --- | --- |
 | [review](../skills/review/SKILL.md) | Найти дефекты в конкретном diff |
-| [watch-pr](../skills/watch-pr/SKILL.md) | Довести PR/MR до порученного статуса |
+| [watch-pr](../skills/watch-pr/SKILL.md) | Сопровождать Draft, Ready, проверки и очередь слияния |
 | [feedback](../skills/feedback/SKILL.md) | Разобрать уже оставленные замечания |
 | [merge](../skills/merge/SKILL.md) | Одобрить и слить разрешённое изменение |
 | [glab](../skills/glab/SKILL.md) | Использовать GitLab CLI вместо MCP |

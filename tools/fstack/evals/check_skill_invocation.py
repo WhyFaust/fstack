@@ -437,6 +437,7 @@ stream_max_retries = 0
                 raise RuntimeError("Codex не обнаружил все включённые навыки по установленным путям")
             improvement = "Изучи весь проект и предложи, какие улучшения взять в работу."
             cases = [("Проверь изменение.", None),
+                     ("Какой статус у GitLab MR !12?", None),
                      (improvement, None),
                      (f"$fstack:audit {improvement}", "fstack:audit"),
                      ("Объясни разницу между why, how и test-setup в каталоге навыков.", None)]
@@ -449,7 +450,7 @@ stream_max_retries = 0
             cases.extend((f"${name} Проверь доступность инструкции.", name) for name in sources
                          if name not in {"fstack:audit", "fstack:faust-mode", "fstack:why", "fstack:route"})
             cases.append(("$fstack:why По истории проекта выясни причину решения.", "fstack:why"))
-            cases.append(("$fstack:faust-mode Проверь состояние существующего GitLab MR.", "fstack:faust-mode"))
+            cases.append(("$fstack:faust-mode Доведи текущий GitLab MR до Ready по правилам проекта.", "fstack:faust-mode"))
             optional_procedures = {
                 "fstack:watch-pr": ("gitlab.md", "wait.md"),
                 "fstack:merge": ("approval.md", "merge.md"),
