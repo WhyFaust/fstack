@@ -134,7 +134,16 @@ jobs:
           "$codex" --version
           "$BINARY" --package "$package" check-installation --codex "$codex"
           python tools/fstack/evals/check_doctor.py "$package" --codex "$codex"
-          python tools/fstack/evals/check_skill_invocation.py "$package" --codex "$codex"
+          trace=()
+          if [[ "$RUNNER_OS" == Linux ]]; then trace=(--trace-output "$RUNNER_TEMP/codex-native-pairs.json"); fi
+          python tools/fstack/evals/check_skill_invocation.py "$package" --codex "$codex" "${trace[@]}"
+      - uses: actions/upload-artifact@v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: codex-native-pairs
+          path: ${{ runner.temp }}/codex-native-pairs.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Проверить зависимости Linux
         if: runner.os == 'Linux'
         run: |

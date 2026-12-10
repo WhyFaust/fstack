@@ -319,7 +319,43 @@ def windows_hook_probe(package: Path, scratch: Path) -> Path:
     return market
 
 
-def check(package: Path, codex: str, scratch: Path, *, measure_cold: bool = False) -> dict:
+def compare_installed(server: Server, provider: ThreadingHTTPServer, codex: str, plain_home: Path, config: str,
+                      workspace: Path, root: Path, sources: dict, signals: dict) -> list[dict]:
+    plain_home.mkdir(parents=True)
+    (plain_home / "config.toml").write_text(config, encoding="utf-8")
+    plain = Server(codex, plain_home, workspace, isolated_user=True)
+    samples = []
+    try:
+        plain.initialize(time.monotonic() + 60)
+        groups = plain.request("skills/list", {"cwds": [str(workspace)], "forceReload": True},
+                               time.monotonic() + 60)["data"]
+        if not groups or any(group.get("errors") or any(
+                skill.get("pluginId") == "fstack@fstack" for skill in group["skills"]) for group in groups):
+            raise RuntimeError("Чистый профиль не изолирован от fstack")
+        for client in (plain, server):
+            turn_texts(client, provider, start_thread(client, workspace, ephemeral=False), CONTEXT_QUESTION)
+        for i in range(6):
+            prompt = (CONTEXT_QUESTION, "Проверь изменение.", "Предложи один автотест для API.")[i % 3]
+            pair = dict(prompt=prompt)
+            arms = (("plain", plain), ("installed_always", server))
+            for label, client in (arms if i % 2 == 0 else arms[::-1]):
+                start = time.monotonic()
+                session = start_thread(client, workspace, ephemeral=False)
+                texts = turn_texts(client, provider, session, prompt)
+                elapsed = time.monotonic() - start
+                active = client is server
+                check_hook_context(texts, root, signals, active=active)
+                sizes = context_sizes(provider.inputs[0], sources, signals)
+                if bool(sizes["hook_bytes"]) != active or sizes["skill_body_bytes"]:
+                    raise RuntimeError("Парный замер передал неверный контекст")
+                pair[label] = dict(seconds=elapsed, bytes_total=sum(sizes.values()), **sizes)
+            samples.append(pair)
+    finally:
+        plain.close()
+    return samples
+
+
+def check(package: Path, codex: str, scratch: Path, *, measure_cold: bool = False, compare: bool = False) -> dict:
     home = scratch / "profile"
     workspace = scratch / "workspace"
     home.mkdir()
@@ -338,7 +374,7 @@ def check(package: Path, codex: str, scratch: Path, *, measure_cold: bool = Fals
 
     with ThreadingHTTPServer(("127.0.0.1", 0), ResponsesHandler) as provider:
         provider.inputs = []
-        (home / "config.toml").write_text(f'''model = "gpt-6.2-sol"
+        config = f'''model = "gpt-6.2-sol"
 model_provider = "fixture"
 check_for_update_on_startup = false
 [features]
@@ -352,7 +388,8 @@ wire_api = "responses"
 supports_websockets = false
 request_max_retries = 0
 stream_max_retries = 0
-''', encoding="utf-8")
+'''
+        (home / "config.toml").write_text(config, encoding="utf-8")
         run("plugin", "marketplace", "add", str(marketplace))
         installed = json.loads(run("plugin", "add", "fstack@fstack", "--json"))
         root = Path(installed["installedPath"]).resolve()
@@ -530,6 +567,9 @@ stream_max_retries = 0
 
             if mode_default() != "manual" or mode_default("always") != "always" or mode_default() != "always":
                 raise RuntimeError("Записанная настройка автовключения не читается из профиля")
+            native_pairs = compare_installed(
+                server, provider, codex, scratch / "plain" / "profile", config, workspace, root, sources, signals,
+            ) if compare else []
             profile_thread = start_thread(server, workspace, ephemeral=False)
             for prompt, active, profile in [
                 ("Проверь проект без ручной команды.", True, True),
@@ -588,7 +628,7 @@ stream_max_retries = 0
             "verified_skills": len(sources), "delivered_skills": sorted(sources),
             "explicit_skill_body_utf8_bytes": observed,
             "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts,
-            "continued_context_utf8_bytes": policy_history}
+            "continued_context_utf8_bytes": policy_history, "native_pairs": native_pairs}
 
 
 if __name__ == "__main__":
@@ -608,7 +648,7 @@ if __name__ == "__main__":
     for _ in range(args.cold_samples or 1):
         with tempfile.TemporaryDirectory(prefix="fstack-skill-check-") as directory:
             sample = check(args.package.resolve(), args.codex, Path(directory).resolve(strict=True),
-                           measure_cold=args.cold_samples is not None)
+                           measure_cold=args.cold_samples is not None, compare=args.trace_output is not None)
             if args.cold_samples is not None:
                 samples.append(sample)
             elif args.trace_output is not None:

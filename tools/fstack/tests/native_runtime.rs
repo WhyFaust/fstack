@@ -881,11 +881,12 @@ fn test_log_launcher_preserves_failure_and_does_not_replace_artifact() {
         let mut command = if cfg!(windows) {
             let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
             let mut command = Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"));
+            let batch = child_script.to_str().unwrap();
             command
                 .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
                 .arg(&script)
                 .arg(&log)
-                .arg(&child_script)
+                .arg(batch.strip_prefix(r"\\?\").unwrap_or(batch))
                 .arg(exit);
             command
         } else {

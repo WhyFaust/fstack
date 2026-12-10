@@ -423,3 +423,13 @@ fn malformed_or_mismatched_hook_inputs_do_not_modify_state() {
     }
     assert!(!f.state.directory.exists());
 }
+
+#[test]
+fn parallel_test_fixtures_do_not_share_lock_shards() {
+    let _held = io::lock_key("mode-fixture-isolation", None).unwrap();
+    assert!(
+        std::thread::spawn(|| io::lock_key("mode-fixture-isolation", None).is_ok())
+            .join()
+            .unwrap()
+    );
+}
