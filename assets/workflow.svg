@@ -1,33 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="600" height="398" viewBox="0 0 600 398" role="img" aria-labelledby="title desc" font-family="DejaVu Sans, Arial, sans-serif">
-  <title id="title">Один дефект, две выборки pytest</title>
-  <desc id="desc">С оставленным active.lock локальная выборка дала два успеха из двух, выборка CI дала два успеха из трёх и FileExistsError при повторном открытии. После исправления та же выборка CI дала три успеха из трёх. Все команды запущены локально.</desc>
-  <rect x="1" y="1" width="598" height="396" rx="22" fill="#F5F7FC" stroke="#D3DAEB" stroke-width="2"/>
-  <rect x="1" y="1" width="598" height="99" rx="22" fill="#18223C"/>
-  <path d="M1 78H599V101H1z" fill="#18223C"/>
-  <text x="26" y="28" fill="#ACC6FC" font-weight="700" font-size="15">ПОВТОРНОЕ ОТКРЫТИЕ ЖУРНАЛА</text>
-  <text x="26" y="73" fill="#FFFFFF" font-size="30" font-weight="700">Где тест поймал сбой</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="450" viewBox="0 0 440 450" role="img" aria-labelledby="title desc">
+  <title id="title">Где тест поймал сбой открытия журнала</title>
+  <desc id="desc">С оставленным active.lock локальная выборка дала два успеха из двух. С той же ошибкой полная выборка CI дала два успеха из трёх и FileExistsError при повторном открытии. После исправления та же полная выборка дала три успеха из трёх. Все команды запустили локально.</desc>
+  <rect x="1" y="1" width="438" height="448" rx="22" fill="#fffaf3" stroke="#dacdc2" stroke-width="2"/>
+  <g font-family="system-ui, 'Segoe UI', sans-serif" fill="#30242b">
+    <text x="23" y="36" font-size="16" font-weight="700" fill="#11665b">ПОВТОРНОЕ ОТКРЫТИЕ ЖУРНАЛА</text>
+    <text x="23" y="73" font-size="29" font-weight="750">Где тест поймал сбой</text>
 
-  <g fill="#18223C">
-    <text x="26" y="137" font-size="19" font-weight="700">1. Локальная выборка</text>
-    <text x="26" y="162" font-size="16" fill="#4B5875">Запускали только tests/unit</text>
-    <text x="26" y="207" font-size="19" font-weight="700">2. Выборка CI</text>
-    <text x="26" y="232" font-size="16" fill="#4B5875">Добавили тест открытия журнала</text>
-    <text x="26" y="277" font-size="19" font-weight="700">3. После исправления</text>
-    <text x="26" y="302" font-size="16" fill="#4B5875">Повторили ту же выборку CI</text>
+    <path d="M38 115v256" fill="none" stroke="#c7afa5" stroke-width="2"/>
+    <rect x="58" y="94" width="359" height="92" rx="13" fill="#f3e8de"/>
+    <circle cx="38" cy="117" r="13" fill="#30242b"/>
+    <text x="38" y="123" text-anchor="middle" fill="#fffaf3" font-size="17" font-weight="700">1</text>
+    <text x="75" y="119" font-size="18">Локальная выборка · tests/unit</text>
+    <text x="75" y="156" font-size="25" font-weight="750" fill="#11665b">2 из 2 прошли</text>
+
+    <rect x="58" y="199" width="359" height="110" rx="13" fill="#f6e2df"/>
+    <circle cx="38" cy="222" r="13" fill="#a83e38"/>
+    <text x="38" y="228" text-anchor="middle" fill="#fffaf3" font-size="17" font-weight="700">2</text>
+    <text x="75" y="224" font-size="18">Выборка CI · добавился ещё тест</text>
+    <text x="75" y="259" font-size="25" font-weight="750" fill="#a83e38">2 прошли, 1 упал</text>
+    <text x="75" y="289" font-family="ui-monospace, Consolas, monospace" font-size="18">FileExistsError</text>
+
+    <rect x="58" y="322" width="359" height="92" rx="13" fill="#e5eeea"/>
+    <circle cx="38" cy="345" r="13" fill="#11665b"/>
+    <text x="38" y="351" text-anchor="middle" fill="#fffaf3" font-size="17" font-weight="700">3</text>
+    <text x="75" y="347" font-size="18">Та же выборка CI после правки</text>
+    <text x="75" y="384" font-size="25" font-weight="750" fill="#11665b">3 из 3 прошли</text>
+
+    <text x="23" y="437" font-size="16">Все запуски локальные, без стенда и модели.</text>
   </g>
-  <g fill="#D9E5FA">
-    <rect x="368" y="122" width="56" height="19" rx="5"/><rect x="430" y="122" width="56" height="19" rx="5"/>
-    <rect x="368" y="192" width="56" height="19" rx="5"/><rect x="430" y="192" width="56" height="19" rx="5"/>
-    <rect x="368" y="262" width="56" height="19" rx="5"/><rect x="430" y="262" width="56" height="19" rx="5"/><rect x="492" y="262" width="56" height="19" rx="5"/>
-  </g>
-  <rect x="492" y="192" width="56" height="19" rx="5" fill="#F6C8BE"/>
-  <path d="M513 197l12 9m0-9-12 9" stroke="#8E3624" stroke-width="2" stroke-linecap="round"/>
-  <g fill="#264877" font-weight="700" font-size="16">
-    <text x="368" y="162">2 из 2 прошли</text>
-    <text x="368" y="302">3 из 3 прошли</text>
-  </g>
-  <text x="368" y="232" fill="#8E3624" font-weight="700" font-size="16">2 прошли, 1 упал</text>
-  <path d="M26 327H574" stroke="#D3DAEB" stroke-width="2"/>
-  <text x="26" y="353" fill="#18223C" font-size="17">Повторное открытие: FileExistsError.</text>
-  <text x="26" y="377" fill="#4B5875" font-size="16">Все запуски локальные, без стенда и модели.</text>
 </svg>

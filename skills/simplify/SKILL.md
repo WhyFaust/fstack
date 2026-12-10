@@ -1,6 +1,6 @@
 ---
 name: simplify
-description: "Уменьшает готовый diff, сохраняя требуемый результат."
+description: "Убирает лишнее из готовых изменений, сохраняя требуемый результат."
 disable-model-invocation: true
 metadata:
   version: "2.1.0"

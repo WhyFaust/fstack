@@ -1,55 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="600" height="328" viewBox="0 0 600 328" role="img" aria-labelledby="title desc">
-  <title id="title">Сохранится ли новое значение?</title>
-  <desc id="desc">Для одного ключа перебраны четыре позиции старой записи. Без проверки поколения новое значение потеряно только в последней позиции, когда новую запись уже опубликовали. С проверкой поколения и в контроле с одинаковым содержимым потерь нет.</desc>
-  <rect width="600" height="328" rx="16" fill="#FAF6EE"/>
-  <g fill="#291F23" font-family="Segoe UI, Arial, sans-serif">
-    <text x="22" y="42" font-size="32" font-weight="700">Сохранится ли новое значение?</text>
-    <g text-anchor="middle" font-size="21" font-weight="600">
-      <text x="371" y="89">Позиция старой записи</text>
-      <text x="551" y="89">Потери</text>
-    </g>
-    <g text-anchor="middle" font-size="20">
-      <text x="296" y="118">1</text>
-      <text x="346" y="118">2</text>
-      <text x="396" y="118">3</text>
-      <text x="446" y="118">4</text>
-    </g>
-    <path d="M22 129H578 M22 177H578 M22 225H578 M22 273H578" fill="none" stroke="#291F23" stroke-opacity=".25"/>
-    <g font-size="22">
-      <text x="22" y="161">Без проверки</text>
-      <text x="22" y="209">С проверкой поколения</text>
-      <text x="22" y="257">Одинаковые значения</text>
-    </g>
-    <g text-anchor="middle" font-size="23" font-weight="700">
-      <text x="551" y="161" fill="#AF472B">1 из 4</text>
-      <text x="551" y="209">0 из 4</text>
-      <text x="551" y="257">0 из 4</text>
-    </g>
-    <g fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
-      <g transform="translate(0 153)">
-        <path transform="translate(296 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-        <path transform="translate(346 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-        <path transform="translate(396 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-        <path transform="translate(446 0)" d="M-6 -6 L6 6 M6 -6 L-6 6" stroke="#AF472B"/>
-      </g>
-      <g transform="translate(0 201)">
-        <path transform="translate(296 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-        <path transform="translate(346 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-        <path transform="translate(396 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-        <path transform="translate(446 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-      </g>
-      <g transform="translate(0 249)">
-        <path transform="translate(296 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-        <path transform="translate(346 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-        <path transform="translate(396 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-        <path transform="translate(446 0)" d="M-8 0 L-3 5 L8 -6" stroke="#216451"/>
-      </g>
-    </g>
-    <g font-size="20">
-      <path transform="translate(32 303)" d="M-8 0 L-3 5 L8 -6" stroke="#216451" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-      <text x="52" y="310">Значение сохранилось</text>
-      <path transform="translate(315 303)" d="M-6 -6 L6 6 M6 -6 L-6 6" stroke="#AF472B" fill="none" stroke-width="3.5" stroke-linecap="round"/>
-      <text x="335" y="310">Значение потеряно</text>
-    </g>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="556" viewBox="0 0 560 556" role="img" aria-labelledby="title desc" font-family="DejaVu Sans, Arial, sans-serif">
+<title id="title">Сохранится ли новое значение?</title>
+<desc id="desc">Для одного ключа перебрали четыре позиции старой записи. Без проверки поколения новое значение потеряно в одном из четырёх порядков: старая запись пришла после публикации новой. С проверкой поколения и в контроле с одинаковыми значениями потерь нет.</desc>
+<rect x="0" y="0" width="560" height="556" rx="18" fill="#fffaf3"/>
+<text x="24" y="35" font-size="17" font-weight="700" fill="#11665b" text-anchor="start">ПРОВЕРКА ПОРЯДКА ЗАПИСИ</text>
+<text x="24" y="75" font-size="34" font-weight="700" fill="#30242b" text-anchor="start">Сохранится ли новое</text>
+<text x="24" y="114" font-size="34" font-weight="700" fill="#30242b" text-anchor="start">значение?</text>
+<text x="24" y="151" font-size="22" font-weight="400" fill="#30242b" text-anchor="start">Четыре позиции старой записи</text>
+<text x="24" y="178" font-size="22" font-weight="400" fill="#30242b" text-anchor="start">для одного ключа</text>
+<text x="282" y="217" font-size="22" font-weight="700" fill="#30242b" text-anchor="middle">1</text>
+<text x="336" y="217" font-size="22" font-weight="700" fill="#30242b" text-anchor="middle">2</text>
+<text x="390" y="217" font-size="22" font-weight="700" fill="#30242b" text-anchor="middle">3</text>
+<text x="430" y="217" font-size="22" font-weight="700" fill="#30242b" text-anchor="middle">4</text>
+<text x="536" y="217" font-size="18" font-weight="700" fill="#30242b" text-anchor="end">Потери</text>
+<rect x="24" y="230" width="512" height="61" rx="8" fill="#f5ebe7"/>
+<text x="34" y="268" font-size="19" font-weight="700" fill="#30242b" text-anchor="start">Без проверки</text>
+<rect x="265" y="244" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(282 261)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="319" y="244" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(336 261)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="373" y="244" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(390 261)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="413" y="244" width="34" height="34" rx="17" fill="#f4d9d4"/>
+<path transform="translate(430 261)" d="M-6 -6L6 6 M6 -6L-6 6" fill="none" stroke="#a83e38" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="530" y="268" font-size="19" font-weight="700" fill="#a83e38" text-anchor="end">1 из 4</text>
+<rect x="24" y="298" width="512" height="61" rx="8" fill="#f5ebe7"/>
+<text x="34" y="325" font-size="19" font-weight="700" fill="#30242b" text-anchor="start">С проверкой</text>
+<text x="34" y="348" font-size="19" font-weight="700" fill="#30242b" text-anchor="start">поколения</text>
+<rect x="265" y="312" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(282 329)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="319" y="312" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(336 329)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="373" y="312" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(390 329)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="413" y="312" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(430 329)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="530" y="336" font-size="19" font-weight="700" fill="#11665b" text-anchor="end">0 из 4</text>
+<rect x="24" y="366" width="512" height="61" rx="8" fill="#f5ebe7"/>
+<text x="34" y="393" font-size="19" font-weight="700" fill="#30242b" text-anchor="start">Контроль:</text>
+<text x="34" y="416" font-size="19" font-weight="700" fill="#30242b" text-anchor="start">равные значения</text>
+<rect x="265" y="380" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(282 397)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="319" y="380" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(336 397)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="373" y="380" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(390 397)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="413" y="380" width="34" height="34" rx="17" fill="#daebe6"/>
+<path transform="translate(430 397)" d="M-7 0L-2 5L7 -5" fill="none" stroke="#11665b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="530" y="404" font-size="19" font-weight="700" fill="#11665b" text-anchor="end">0 из 4</text>
+<text x="28" y="470" font-size="19" font-weight="700" fill="#11665b" text-anchor="start">✓ Сохранилось</text>
+<text x="255" y="470" font-size="19" font-weight="700" fill="#a83e38" text-anchor="start">× Потеряно</text>
+<text x="24" y="508" font-size="21" font-weight="700" fill="#30242b" text-anchor="start">Потеря только в позиции 4: старая запись</text>
+<text x="24" y="534" font-size="21" font-weight="400" fill="#30242b" text-anchor="start">пришла после публикации новой.</text>
 </svg>

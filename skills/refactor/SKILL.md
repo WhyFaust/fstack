@@ -1,6 +1,6 @@
 ---
 name: refactor
-description: "Перестраивает существующий код, сохраняя наблюдаемое поведение."
+description: "Упрощает существующий код, не меняя наблюдаемое поведение."
 disable-model-invocation: true
 metadata:
   version: "2.0.9"

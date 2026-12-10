@@ -1,34 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="680" height="254" viewBox="0 0 680 254" role="img" aria-labelledby="title description" font-family="DejaVu Sans, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="430" viewBox="0 0 440 430" role="img" aria-labelledby="title description">
   <title id="title">Два способа работать с fstack</title>
-  <desc id="description">Явный вызов открывает выбранный навык. Координатор выбирает методы по этапам, проверяет результат и возвращает доказательства.</desc>
-  <rect x="1" y="1" width="678" height="252" rx="19" fill="#121A2C" stroke="#304261" stroke-width="2"/>
-  <text x="24" y="37" fill="#C5D8FF" font-size="16" font-weight="700">ОТ ЗАПРОСА К РЕЗУЛЬТАТУ</text>
-  <g fill="#1D2D48" stroke="#3B547B">
-    <rect x="24" y="58" width="196" height="68" rx="11"/>
-    <rect x="242" y="58" width="196" height="68" rx="11"/>
-    <rect x="460" y="58" width="196" height="68" rx="11"/>
+  <desc id="description">Явный вызов открывает выбранный навык. Координатор выбирает методы по этапам, проверяет результат и возвращает доказательства. Границы задаёт пользователь; правила проекта хранятся в AGENTS.md.</desc>
+  <rect x="1" y="1" width="438" height="428" rx="22" fill="#fffaf3" stroke="#dacdc2" stroke-width="2"/>
+  <g font-family="system-ui, 'Segoe UI', sans-serif" fill="#30242b">
+    <text x="23" y="36" font-size="16" font-weight="700" fill="#11665b">РАБОТА С FSTACK</text>
+    <text x="23" y="73" font-size="29" font-weight="750">От запроса к результату</text>
+
+    <rect x="23" y="94" width="394" height="128" rx="13" fill="#f3e8de"/>
+    <text x="41" y="124" font-size="19" font-weight="750">Одна задача</text>
+    <text x="41" y="153" font-family="ui-monospace, Consolas, monospace" font-size="18" font-weight="700">$fstack:debug</text>
+    <path d="M47 164v30m-5-6 5 6 5-6" fill="none" stroke="#a83e38" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="65" y="194" font-size="18">Причина сбоя и способ проверки</text>
+
+    <rect x="23" y="234" width="394" height="128" rx="13" fill="#e5eeea"/>
+    <text x="41" y="264" font-size="19" font-weight="750">Несколько этапов</text>
+    <text x="41" y="293" font-family="ui-monospace, Consolas, monospace" font-size="18" font-weight="700">/faust-mode</text>
+    <path d="M47 304v30m-5-6 5 6 5-6" fill="none" stroke="#11665b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="65" y="334" font-size="18">Нужные навыки и проверенный итог</text>
+
+    <text x="23" y="387" font-size="16">Границы задаёт пользователь.</text>
+    <text x="23" y="407" font-size="16">Правила проекта остаются в AGENTS.md.</text>
   </g>
-  <g fill="#213D39" stroke="#568579">
-    <rect x="24" y="147" width="196" height="68" rx="11"/>
-    <rect x="242" y="147" width="196" height="68" rx="11"/>
-    <rect x="460" y="147" width="196" height="68" rx="11"/>
-  </g>
-  <g fill="#F3F7FF" font-size="17" font-weight="700">
-    <text x="37" y="85">$fstack:debug</text>
-    <text x="255" y="85">Один навык</text>
-    <text x="473" y="85">Причина сбоя</text>
-    <text x="37" y="174">/faust-mode</text>
-    <text x="255" y="174">Навыки по шагам</text>
-    <text x="473" y="174">Итог с проверкой</text>
-  </g>
-  <g fill="#D1DEEF" font-size="14">
-    <text x="37" y="108">Для одной задачи</text>
-    <text x="255" y="108">Из каталога fstack</text>
-    <text x="473" y="108">И способ её проверить</text>
-    <text x="37" y="197">Для нескольких этапов</text>
-    <text x="255" y="197">Только нужные навыки</text>
-    <text x="473" y="197">И доказательства</text>
-  </g>
-  <path d="M225 92h12m-5-5 5 5-5 5M443 92h12m-5-5 5 5-5 5M225 181h12m-5-5 5 5-5 5M443 181h12m-5-5 5 5-5 5" fill="none" stroke="#A8BBD9" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="24" y="239" font-size="14" fill="#B5C9E8">Границы задаёт пользователь. Правила проекта остаются в AGENTS.md.</text>
 </svg>

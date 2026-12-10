@@ -1,6 +1,6 @@
 ---
 name: review
-description: "Проверяет конкретное изменение и показывает, где и при каких условиях оно даст сбой."
+description: "Разбирает конкретный diff и показывает, что в нём может сломаться и при каком входе."
 disable-model-invocation: true
 metadata:
   version: "2.6.8"

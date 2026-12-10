@@ -1,6 +1,6 @@
 ---
 name: test
-description: "Выполняет новый прогон указанной ревизии через UI, API, CLI или установку и сообщает наблюдаемый результат."
+description: "Выполняет новый прогон указанной ревизии и сообщает, что произошло."
 disable-model-invocation: true
 metadata:
   version: "2.4.2"
