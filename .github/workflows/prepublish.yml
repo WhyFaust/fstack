@@ -1,4 +1,4 @@
-name: Подготовить выпуск
+name: Выпустить F-Stack
 
 on:
   issue_comment:
@@ -8,7 +8,10 @@ permissions: {}
 
 jobs:
   request:
-    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/fstack-release ')
+    if: >-
+      github.event.issue.pull_request &&
+      (startsWith(github.event.comment.body, '/fstack-ship ') ||
+       startsWith(github.event.comment.body, '/fstack-release '))
     runs-on: ubuntu-22.04
     permissions:
       actions: read
@@ -18,6 +21,7 @@ jobs:
       head: ${{ steps.verify.outputs.head }}
       base: ${{ steps.verify.outputs.base }}
       run: ${{ steps.verify.outputs.run }}
+      ship: ${{ steps.verify.outputs.ship }}
     steps:
       - name: Проверить полномочия, ревизию и сборку PR
         id: verify
@@ -27,8 +31,9 @@ jobs:
           set -euo pipefail
           pr=$(jq -er '.issue.number' "$GITHUB_EVENT_PATH")
           request=$(jq -er '.comment.body' "$GITHUB_EVENT_PATH")
-          [[ "$request" =~ ^/fstack-release\ ([0-9a-f]{40})$ ]]
-          head=${BASH_REMATCH[1]}
+          [[ "$request" =~ ^/fstack-(ship|release)\ ([0-9a-f]{40})$ ]]
+          mode=${BASH_REMATCH[1]}
+          head=${BASH_REMATCH[2]}
           if [[ "$GITHUB_ACTOR" != "$GITHUB_REPOSITORY_OWNER" ]]; then
             gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" |
               jq -e '.permission=="admin" or .role_name=="maintain"' >/dev/null
@@ -36,6 +41,9 @@ jobs:
           pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr")
           jq -e --arg head "$head" --arg base "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" \
             '.state=="open" and .draft==false and .base.repo.full_name==$repo and .base.ref=="main" and .base.sha==$base and .head.sha==$head' <<< "$pull" >/dev/null
+          if [[ "$mode" == ship ]]; then
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name==$repo' <<< "$pull" >/dev/null
+          fi
           head_repo=$(jq -er '.head.repo.id' <<< "$pull")
           head_branch=$(jq -er '.head.ref' <<< "$pull")
           runs=$(gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs" \
@@ -51,9 +59,12 @@ jobs:
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "base=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "ship=$([[ "$mode" == ship ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: request
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
     runs-on: ubuntu-22.04
     concurrency:
       group: fstack-release-publish
@@ -95,6 +106,7 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/native
       - name: Проверить комплект и опубликовать до слияния
+        id: package
         working-directory: candidate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -105,3 +117,50 @@ jobs:
         run: |
           "$RUNNER_TEMP/publisher-cli" --package . release publish-pr \
             --pr "$PR_NUMBER" --head "$HEAD_SHA" --base "$BASE_SHA" --artifacts "$RUNNER_TEMP/native"
+          printf 'tag=v%s\n' "$(jq -er .version .codex-plugin/plugin.json)" >> "$GITHUB_OUTPUT"
+
+  ship:
+    name: Слить проверенную ревизию и обновить канал
+    needs: [request, publish]
+    if: needs.request.outputs.ship == 'true'
+    runs-on: ubuntu-22.04
+    concurrency:
+      group: fstack-release-publish
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Слить точный SHA после публикации
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.request.outputs.pr }}
+          HEAD_SHA: ${{ needs.request.outputs.head }}
+          BASE_SHA: ${{ needs.request.outputs.base }}
+          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          expected_tree=$(gh api "$repo/git/commits/$HEAD_SHA" --jq .tree.sha)
+          gh api "$repo/releases/tags/$RELEASE_TAG" | jq -e \
+            --arg tag "$RELEASE_TAG" --arg head "$HEAD_SHA" --arg tree "$expected_tree" \
+            '.tag_name==$tag and .draft==false and .prerelease==false and .author.login=="github-actions[bot]" and
+             (.body | sub("[[:space:]]+$"; "") | endswith("<!-- release-tree:\($tree) -->\n<!-- release-source:\($head) -->"))' >/dev/null
+          pull=$(gh api "$repo/pulls/$PR")
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$HEAD_SHA" \
+            '.base.repo.full_name==$repo and .base.ref=="main" and .head.repo.full_name==$repo and .head.sha==$head' \
+            <<< "$pull" >/dev/null
+          if jq -e '.merged==true' <<< "$pull" >/dev/null; then
+            merged=$(jq -er '.merge_commit_sha | select(test("^[a-f0-9]{40}$"))' <<< "$pull")
+          else
+            jq -e --arg base "$BASE_SHA" '.state=="open" and .draft==false and .mergeable==true and .base.sha==$base' \
+              <<< "$pull" >/dev/null
+            [[ "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" == "$BASE_SHA" ]]
+            response=$(gh api --method PUT "$repo/pulls/$PR/merge" -f sha="$HEAD_SHA" -f merge_method=squash)
+            merged=$(jq -er 'select(.merged==true) | .sha | select(test("^[a-f0-9]{40}$"))' <<< "$response")
+          fi
+          [[ "$(gh api "$repo/git/commits/$merged" --jq .tree.sha)" == "$expected_tree" ]]
+          [[ "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" == "$merged" ]]
+          gh api --method POST "$repo/actions/workflows/release.yml/dispatches" -f ref=main >/dev/null
+          printf 'Слит PR #%s: `%s`. Запущена проверка канала latest.\n' "$PR" "$merged" >> "$GITHUB_STEP_SUMMARY"
