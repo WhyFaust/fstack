@@ -1,7 +1,7 @@
 {
   "name": "fstack",
-  "version": "0.2.20",
-  "description": "Faust stack — личный набор инженерных навыков Codex: от исследования до проверенного результата.",
+  "version": "0.3.0",
+  "description": "Навыки Codex для поиска причин сбоев, изменений кода и проверки результата.",
   "author": {
     "name": "WhyFaust"
   },
@@ -10,8 +10,8 @@
   "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "fstack · Faust stack",
-    "shortDescription": "Личные инженерные навыки для Codex",
-    "longDescription": "Координатор включается по настройке профиля или команде /faust-mode. Команда /faust-mode-off выключает его в текущем чате.",
+    "shortDescription": "Разбор кода, изменения и проверки в Codex",
+    "longDescription": "Вызови один навык для конкретной задачи. Для работы в несколько этапов используй /faust-mode: Codex подберёт нужные методы и покажет, что проверил.",
     "defaultPrompt": [
       "/faust-mode Выполни задачу с проверкой результата.",
       "$fstack:route Подбери метод для моей задачи."

@@ -1,0 +1,21 @@
+scenario,pair,first,arm,passed,seconds,mutations_caught,mutations,input_tokens,cached_input_tokens,output_tokens,issues,test_sha256
+mr,1,without,with,True,13.226,,,41648,35968,227,,
+mr,1,without,without,True,7.778,,,25957,23808,65,,
+mr,2,without,with,True,7.895,,,27238,13312,135,,
+mr,2,without,without,True,10.448,,,25940,22016,65,,
+mr,3,without,with,True,12.602,,,41545,38144,200,,
+mr,3,without,without,True,9.798,,,26016,23936,85,,
+mr,4,with,with,True,16.116,,,42234,38272,220,,
+mr,4,with,without,True,7.318,,,25938,12800,65,,
+mr,5,with,with,True,15.967,,,42437,38272,229,,
+mr,5,with,without,True,8.655,,,25958,22016,65,,
+parcel,1,with,with,True,45.862,7,trim case number accepted partial_append wrong_error lost_history,140325,127872,1285,,3dae1be971c1a42911b3c8abd6663e972e8e51e5d0a255a609e4ea9a2076d06d
+parcel,1,with,without,True,39.343,7,trim case number accepted partial_append wrong_error lost_history,95891,89856,870,,2365a477445a9eaf64d71f859a7df15688f50c41e47a6f75dea49002222ed769
+parcel,2,with,with,True,51.246,7,trim case number accepted partial_append wrong_error lost_history,169026,137216,1360,,2a2f67f05c45b8c3f14a3517855c3bf3dc24b75b7b8241c3387b6f7a79b71859
+parcel,2,with,without,True,32.088,7,trim case number accepted partial_append wrong_error lost_history,82523,75776,885,,a807f1dbdc025b553f68d8197136f12dfac3c9b71f175474917c21bf18d21c3c
+parcel,3,with,with,True,43.842,7,trim case number accepted partial_append wrong_error lost_history,165694,155520,1222,,5e49df873ccd0b662d789e8b6af0bb58dd56ee481143b9fc6944d527c1ffb5c3
+parcel,3,with,without,True,37.73,7,trim case number accepted partial_append wrong_error lost_history,95813,89088,821,,fe9ac42fe2bdbed8b22a9065d2531b4611c47f5607b281334ad0beb1ce787277
+parcel,4,without,with,True,43.864,7,trim case number accepted partial_append wrong_error lost_history,144377,137600,1231,,ab51334348d5a830245f8f1384a9031d00712a3ba6261f6bbf75a1cc4b9931f0
+parcel,4,without,without,True,31.428,7,trim case number accepted partial_append wrong_error lost_history,82058,75648,755,,f09289e556c63ce146d5ba13513e77608902f91b1ff61150839226a165b91947
+parcel,5,without,with,True,53.545,7,trim case number accepted partial_append wrong_error lost_history,145105,130944,1385,,90742107883205ea5f837ed3b195598c1978c96af6fbe3b460ae7ce4dd3753a7
+parcel,5,without,without,True,51.348,7,trim case number accepted partial_append wrong_error lost_history,111064,103936,1170,,83f8d24acd08dcf8f34ebd27b4bb2ff2593f50d9064bcef435e0dd975fdf6cc2

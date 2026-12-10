@@ -363,15 +363,10 @@ pub fn configured_directory(variable: &str, fallback: &str) -> Result<PathBuf> {
 }
 #[cfg(test)]
 fn cache() -> PathBuf {
-    static CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            std::env::temp_dir()
-                .canonicalize()
-                .unwrap()
-                .join(format!("fstack-coordinator-tests-{}", nonce().unwrap()))
-        })
-        .clone()
+    thread_local! {
+        static CACHE: tempfile::TempDir = tempfile::tempdir().unwrap();
+    }
+    CACHE.with(|dir| dir.path().canonicalize().unwrap())
 }
 
 pub fn lock_key(key: &str, forbidden: Option<&Path>) -> Result<File> {

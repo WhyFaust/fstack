@@ -11,6 +11,7 @@ import shlex
 import statistics
 import subprocess
 import sys
+import tempfile
 
 import app_server
 from check_skill_invocation import PROJECT_CODES, PROJECT_QUESTION, prepare_project, project_rule_text
@@ -436,7 +437,7 @@ def run_case(args, case: dict) -> dict:
 
 def fixture_trace(case: dict) -> dict:
     source = case["snapshot"]
-    with temporary_area("snapshot-") as directory:
+    with tempfile.TemporaryDirectory(prefix="fstack-snapshot-") as directory:
         workspace = Path(directory)
         prepare_snapshots(workspace, case)
         before = snapshot(workspace)

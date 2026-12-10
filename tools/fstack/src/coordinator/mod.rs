@@ -1,10 +1,12 @@
 mod codex_task;
 mod io;
+mod message;
 mod protocol;
 #[cfg(test)]
 mod tests;
 
-use crate::{package::PR_DESCRIPTION_GUIDE, Result};
+use crate::Result;
+use message::{Activation, Context};
 use protocol::read_json;
 use serde_json::{json, Value};
 use std::{
@@ -65,12 +67,53 @@ pub fn run_mode_default(arguments: &[OsString]) -> Result<()> {
     Ok(())
 }
 
-fn matches(pattern: &str, value: &str) -> bool {
-    regex::Regex::new(pattern).is_ok_and(|pattern| pattern.is_match(value))
+fn hook_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-fn extra(event: &str, context: String) -> Value {
-    json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":context}})
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Event {
+    Session,
+    Worker,
+    Prompt,
+}
+
+impl Event {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "SessionStart" => Some(Self::Session),
+            "SubagentStart" => Some(Self::Worker),
+            "UserPromptSubmit" => Some(Self::Prompt),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Session => "SessionStart",
+            Self::Worker => "SubagentStart",
+            Self::Prompt => "UserPromptSubmit",
+        }
+    }
+
+    fn command(self, payload: &Value) -> Option<bool> {
+        if self == Self::Prompt {
+            payload["prompt"].as_str().and_then(mode_command)
+        } else {
+            None
+        }
+    }
+
+    fn output(self, context: Context, package: &Path) -> Value {
+        let additional_context = context.render(package);
+        if additional_context.is_empty() {
+            return json!({});
+        }
+        json!({"hookSpecificOutput":{"hookEventName":self.name(),"additionalContext":additional_context}})
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,24 +155,17 @@ fn previous_chat_mode(
     Ok(choice)
 }
 
-fn fallback(package: &Path, event: &str, payload: &Value) -> Value {
-    match event {
-        "UserPromptSubmit"
-            if payload["prompt"].as_str().and_then(mode_command) == Some(false) =>
-        {
-            extra(event, "Faust-mode выключен только на этот запрос. Постоянный выбор не сохранён: состояние профиля недоступно. Следующий запрос использует последний сохранённый режим. Выполняй текущий запрос напрямую и применяй только явно вызванные навыки.".into())
+fn fallback(package: &Path, event: Event, payload: &Value) -> Value {
+    let context = match (event, event.command(payload)) {
+        (Event::Prompt, Some(false)) => Context::UnsavedOff,
+        (Event::Prompt, Some(true)) => {
+            Context::Active(Activation::SingleTurn, explicit_plan(payload))
         }
-        "UserPromptSubmit" if payload["prompt"].as_str().and_then(mode_command) == Some(true) => {
-            extra(
-                event,
-                activation(package, explicit_plan(payload), Activation::SingleTurn),
-            )
-        }
-        "UserPromptSubmit" => extra(event, INACTIVE.into()),
-        "SessionStart" => extra(event, SESSION_START.into()),
-        "SubagentStart" => extra(event, WORKER.into()),
-        _ => json!({}),
-    }
+        (Event::Prompt, None) => Context::Inactive,
+        (Event::Session, _) => Context::Quiet,
+        (Event::Worker, _) => Context::Worker,
+    };
+    event.output(context, package)
 }
 
 fn explicit_plan(payload: &Value) -> bool {
@@ -143,14 +179,12 @@ fn explicit_plan(payload: &Value) -> bool {
         .any(|v| **v == "plan")
 }
 
-fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path) -> Result<Value> {
+fn hook(state: &State, package: &Path, event: Event, payload: &Value, cwd: &Path) -> Result<Value> {
     let child = payload.get("agent_id").is_some() || payload.get("agent_type").is_some();
-    if payload["hook_event_name"] != event
-        || child != (event == "SubagentStart")
+    if payload["hook_event_name"] != event.name()
+        || child != (event == Event::Worker)
         || (child
-            && (!payload["agent_id"]
-                .as_str()
-                .is_some_and(|id| matches(r"\A[a-zA-Z0-9_-]{1,128}\z", id))
+            && (!payload["agent_id"].as_str().is_some_and(hook_id)
                 || !payload["agent_type"].is_string()))
     {
         return Ok(json!({}));
@@ -162,82 +196,37 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
     else {
         return Ok(json!({}));
     };
-    let Some(session) = payload["session_id"]
-        .as_str()
-        .filter(|s| matches(r"\A[a-zA-Z0-9_-]{1,128}\z", s))
-    else {
+    let Some(session) = payload["session_id"].as_str().filter(|s| hook_id(s)) else {
         return Ok(json!({}));
     };
     if io::within(&state.directory, cwd) {
         return Ok(fallback(package, event, payload));
     }
-    if event == "SubagentStart" {
-        return Ok(extra(event, WORKER.into()));
+    if event == Event::Worker {
+        return Ok(event.output(Context::Worker, package));
     }
-    let turn = if event == "UserPromptSubmit" {
-        let Some(turn) = payload["turn_id"]
-            .as_str()
-            .filter(|s| matches(r"\A[a-zA-Z0-9_-]{1,128}\z", s))
-        else {
+    let turn = if event == Event::Prompt {
+        let Some(turn) = payload["turn_id"].as_str().filter(|s| hook_id(s)) else {
             return Ok(json!({}));
         };
         Some(turn)
     } else {
         None
     };
-    let command = (event == "UserPromptSubmit")
-        .then(|| payload["prompt"].as_str().and_then(mode_command))
-        .flatten();
+    let command = event.command(payload);
     let previous = previous_chat_mode(state, cwd, session, command)?;
-    let profile_auto = event == "UserPromptSubmit"
-        && command.is_none()
-        && previous.is_none()
-        && profile_auto_enabled(state)?;
-    if event == "UserPromptSubmit"
-        && (command == Some(false) || command.is_none() && previous == Some(ManualChoice::Disabled))
-    {
-        return Ok(extra(event, INACTIVE.into()));
+    let choice = Choice::resolve(event, command, previous);
+    if choice == Choice::Off {
+        return Ok(event.output(Context::Inactive, package));
     }
-    let (recorded, journal_problem) =
-        match codex_task::current(&state.profile, payload, cwd, session, turn) {
-            Ok(recorded) => (recorded, None),
-            Err(problem) => (None, Some(problem)),
-        };
-    let plan = explicit_plan(payload)
-        || recorded
-            .as_ref()
-            .is_some_and(|turn| turn.mode == codex_task::Mode::Plan);
-    let context = if event == "SessionStart" {
-        if previous == Some(ManualChoice::Enabled) {
-            activation(package, plan, Activation::Restore)
-        } else if recorded.as_ref().is_some_and(|turn| turn.delegated) {
-            WORKER.into()
-        } else {
-            SESSION_START.into()
-        }
-    } else {
-        let activation_state = match (command, previous) {
-            (Some(true), _) => Some(Activation::Enter),
-            (None, Some(ManualChoice::Enabled)) => Some(Activation::Continue),
-            (None, None) if profile_auto && recorded.as_ref().is_some_and(|turn| turn.root) => {
-                Some(Activation::Profile)
-            }
-            _ => None,
-        };
-        match activation_state {
-            Some(state) => activation(package, plan, state),
-            None if command.is_none()
-                && previous.is_none()
-                && recorded.as_ref().is_some_and(|turn| turn.delegated) =>
-            {
-                WORKER.into()
-            }
-            None => INACTIVE.into(),
-        }
-    };
-    let mut output = extra(event, context);
+    let profile_auto = choice == Choice::Automatic && profile_auto_enabled(state)?;
+    let journal = codex_task::current(&state.profile, payload, cwd, session, turn);
+    let recorded = journal.as_ref().ok().and_then(Option::as_ref);
+    let plan =
+        explicit_plan(payload) || recorded.is_some_and(|turn| turn.mode == codex_task::Mode::Plan);
+    let mut output = event.output(choice.context(recorded, profile_auto, plan), package);
     if profile_auto {
-        if let Some(problem) = journal_problem {
+        if let Err(problem) = journal {
             output["systemMessage"] = json!(format!(
                 "fstack не смог проверить автовключение: {problem}. Режим можно включить командой /faust-mode."
             ));
@@ -246,16 +235,55 @@ fn hook(state: &State, package: &Path, event: &str, payload: &Value, cwd: &Path)
     Ok(output)
 }
 
+#[derive(PartialEq, Eq)]
+enum Choice {
+    Off,
+    Resume,
+    Active(Activation),
+    Automatic,
+}
+
+impl Choice {
+    fn resolve(event: Event, command: Option<bool>, previous: Option<ManualChoice>) -> Self {
+        match (event, command, previous) {
+            (Event::Session, _, Some(ManualChoice::Enabled)) => Self::Active(Activation::Restore),
+            (Event::Session, _, _) => Self::Resume,
+            (_, Some(true), _) => Self::Active(Activation::Enter),
+            (_, Some(false), _) | (_, None, Some(ManualChoice::Disabled)) => Self::Off,
+            (_, None, Some(ManualChoice::Enabled)) => Self::Active(Activation::Continue),
+            (_, None, None) => Self::Automatic,
+        }
+    }
+
+    fn context(
+        self,
+        recorded: Option<&codex_task::Turn>,
+        profile_auto: bool,
+        plan: bool,
+    ) -> Context {
+        match self {
+            Self::Off => Context::Inactive,
+            Self::Active(activation) => Context::Active(activation, plan),
+            Self::Automatic if profile_auto && recorded.is_some_and(|turn| turn.root) => {
+                Context::Active(Activation::Profile, plan)
+            }
+            _ if recorded.is_some_and(|turn| turn.delegated) => Context::Worker,
+            Self::Resume => Context::Quiet,
+            Self::Automatic if profile_auto => Context::Inactive,
+            Self::Automatic => Context::Quiet,
+        }
+    }
+}
+
 pub fn run(arguments: &[OsString], package: &Path) -> Result<()> {
     let [event] = arguments else {
         return Err("Использование: fstack hook EVENT".into());
     };
-    let Some(event @ ("SessionStart" | "SubagentStart" | "UserPromptSubmit")) = event.to_str()
-    else {
+    let Some(event) = event.to_str().and_then(Event::parse) else {
         return Err("Неизвестное событие координатора".into());
     };
     let payload = protocol::read_hook_json(std::io::stdin().lock(), 2_097_152);
-    let mut output = match payload {
+    let output = match payload {
         Ok(payload) => {
             let result = (|| {
                 let state = State::new(io::configured_directory("CODEX_HOME", ".codex")?)?;
@@ -264,7 +292,7 @@ pub fn run(arguments: &[OsString], package: &Path) -> Result<()> {
             })();
             result.unwrap_or_else(|_| {
                 let mut output = fallback(package, event, &payload);
-                if event == "UserPromptSubmit" {
+                if event == Event::Prompt {
                     output["systemMessage"] = json!(
                         "fstack не смог прочитать или сохранить режим чата. Проверьте состояние каталога fstack/coordinator в профиле Codex."
                     );
@@ -272,21 +300,11 @@ pub fn run(arguments: &[OsString], package: &Path) -> Result<()> {
                 output
             })
         }
-        Err(_) if event == "UserPromptSubmit" => json!({
+        Err(_) if event == Event::Prompt => json!({
             "systemMessage": "fstack не обработал запрос: данные хука некорректны или превышают лимит 2 МиБ. Режим чата не изменён. Для переключения отправьте команду отдельным сообщением."
         }),
         Err(_) => json!({}),
     };
-    if matches!(event, "UserPromptSubmit" | "SubagentStart") {
-        if let Some(extra) = output.get_mut("hookSpecificOutput") {
-            if let Some(context) = extra["additionalContext"].as_str() {
-                extra["additionalContext"] = json!(format!(
-                    "{context} При создании или обновлении описания PR/MR соблюдай шаблон и правила из {}.",
-                    package.join(PR_DESCRIPTION_GUIDE).display()
-                ));
-            }
-        }
-    }
     println!("{output}");
     Ok(())
 }
@@ -318,37 +336,4 @@ fn mode_command(prompt: &str) -> Option<bool> {
             None
         }
     }
-}
-const INACTIVE: &str = "Faust-mode выключен. Выполняй запрос напрямую. Применяй только явно вызванный пользователем навык fstack. Цитаты, ссылки внутри навыка и разбор его исходников не разрешают другие вызовы.";
-const SESSION_START: &str = "Режим текущего запроса сообщит UserPromptSubmit. До включения применяй только явно вызванный пользователем навык fstack.";
-const WORKER: &str = "Если активный координатор передал инструкцию исполнителя, применяй навыки в границах поручения. Иначе требуется прямой вызов пользователя. Цитата не включает навык.";
-
-enum Activation {
-    Enter,
-    Restore,
-    Continue,
-    SingleTurn,
-    Profile,
-}
-
-fn activation(package: &Path, plan: bool, state: Activation) -> String {
-    let status = match state {
-        Activation::Restore => "При старте чата восстановлен faust-mode до /faust-mode-off.",
-        Activation::SingleTurn => "В этом чате включён faust-mode на этот запрос. Состояние режима недоступно для этой рабочей папки.",
-        Activation::Profile => "В этом чате включён faust-mode на этот запрос по настройке профиля.",
-        _ => "В этом чате включён faust-mode до команды /faust-mode-off.",
-    };
-    let mut text = format!(
-        "{status} Следуй fstack:faust-mode из {}. \
-         Для выбора незнакомого метода доступны {} и каталог {}. \
-         Файл выбранного метода — <имя>/SKILL.md в {}.",
-        package.join("skills/faust-mode/SKILL.md").display(),
-        package.join("skills/route/SKILL.md").display(),
-        package.join("docs/skills.md").display(),
-        package.join("skills").display()
-    );
-    if plan {
-        text.push_str(" Клиент в нативном Plan Mode. Подготовь план в формате клиента.");
-    }
-    text
 }

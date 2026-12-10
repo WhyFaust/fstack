@@ -8,7 +8,7 @@ from http.client import HTTPException
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 import platform
 import re
 import shutil
@@ -23,6 +23,7 @@ from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[3]
 EVENT = "UserPromptSubmit"
+BUILD_EVIDENCE = "cargo compiler-artifact from measured sources"
 LABELS = {
     "cold_inactive": "Обычный запрос с новым профилем",
     "explicit_activation": "Явное включение с новым профилем",
@@ -60,50 +61,50 @@ def inputs() -> dict[str, str]:
     }
 
 
-def catalog_signals(root: Path = ROOT) -> dict[str, str]:
-    signals = {}
-    for line in (root / "docs/skills.md").read_text(encoding="utf-8").splitlines():
-        row = re.fullmatch(r"\| \[([a-z0-9-]+)\]\(\.\./skills/\1/SKILL\.md\) \| (.+) \|", line)
-        if row:
-            if row[1] in signals:
-                raise ValueError("Каталог содержит повтор навыка")
-            signal = re.sub(r"(?:,?\s+|^)\[[^\]]+\]\([^)]+\)$", "", row[2]).strip()
-            if not signal:
-                raise ValueError("Каталог содержит пустое описание")
-            signals[row[1]] = signal
-    methods = {path.parent.name for path in root.glob("skills/*/SKILL.md")}
-    if not signals or set(signals) != methods:
-        raise ValueError("Каталог не совпадает с набором методов пакета")
-    return signals
-
-
-def expect_context(value: object, signals: dict[str, str], root: Path, *,
-                   active: bool, index: bool) -> Observation:
-    if not isinstance(value, dict) or set(value) != {"hookSpecificOutput"}:
-        raise ValueError("Хук вернул ошибку, служебное сообщение или пустой ответ")
-    output = value["hookSpecificOutput"]
-    if not isinstance(output, dict) or output.get("hookEventName") != EVENT:
-        raise ValueError("Хук вернул контекст другого события")
-    context = output.get("additionalContext")
-    if not isinstance(context, str) or not context:
-        raise ValueError("Хук не передал текст контекста")
+def expect_context(value: object, root: PurePath, *, active: bool) -> Observation:
+    if value == {} and not active:
+        context = ""
+    else:
+        if not isinstance(value, dict) or set(value) != {"hookSpecificOutput"}:
+            raise ValueError("Хук вернул неожиданный ответ или служебное сообщение")
+        output = value["hookSpecificOutput"]
+        if not isinstance(output, dict) or output.get("hookEventName") != EVENT:
+            raise ValueError("Хук вернул контекст другого события")
+        context = output.get("additionalContext")
+        if not isinstance(context, str) or not context:
+            raise ValueError("Хук не передал текст контекста")
     if active:
         if not context.startswith(ACTIVE) or INACTIVE in context:
             raise ValueError("Хук не подтвердил постоянное включение координатора")
-        for relative in ("skills/faust-mode/SKILL.md", "skills/route/SKILL.md", "docs/skills.md"):
-            if str(root / relative) not in context:
+        if "База ссылок:" in context:
+            paths = ["skills/faust-mode"]
+            if str(root / "skills/faust-mode/SKILL.md") in context:
+                raise ValueError("Хук просит открыть уже переданный файл")
+        else:
+            paths = ["skills/faust-mode/SKILL.md"]
+        if "# Faust Mode" not in context:
+            paths += ["skills/route/SKILL.md", "docs/skills.md"]
+        for relative in paths:
+            path = root / relative
+            spellings = [str(path)]
+            if isinstance(path, PureWindowsPath) and path.is_absolute():
+                normal = str(path)
+                if normal.startswith("\\\\") and not normal.startswith(("\\\\?\\", "\\\\.\\")):
+                    spellings.append("\\\\?\\UNC\\" + normal[2:])
+                elif not normal.startswith("\\\\"):
+                    spellings.append("\\\\?\\" + normal)
+            alternatives = "|".join(map(re.escape, spellings))
+            if not re.search(r"(?<!\S)(?:" + alternatives + r")(?=[.,;:]?(?:\s|$))", context):
                 raise ValueError("Хук потерял путь к методу или каталогу пакета")
-    elif not context.startswith(INACTIVE) or "включён faust-mode" in context:
+    elif context and (not context.startswith(INACTIVE) or "включён faust-mode" in context):
         raise ValueError("Обычный запрос самопроизвольно включил координатор")
-    entries = [line for line in context.splitlines() if re.fullmatch(r"[a-z0-9-]+ — .+", line)]
-    expected = [f"{name} — {signal}" for name, signal in signals.items()] if index else []
-    if entries != expected:
-        raise ValueError("Контекст содержит неверный, повторный или неполный индекс методов")
+    if any(re.fullmatch(r"[a-z0-9-]+ — .+", line) for line in context.splitlines()):
+        raise ValueError("Хук передал строки каталога вместо одного пути")
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     return {
         "response_sha256": hashlib.sha256(encoded).hexdigest(),
         "context_bytes": len(context.encode("utf-8")),
-        "index_entries": len(entries),
+        "index_entries": 0,
     }
 
 
@@ -147,8 +148,8 @@ def build(target: str | None) -> Path:
 
 
 class HookRunner:
-    def __init__(self, directory: Path, binary: Path, package: Path, signals: dict[str, str]):
-        self.binary, self.package, self.signals = binary, package, signals
+    def __init__(self, directory: Path, binary: Path, package: Path):
+        self.binary, self.package = binary, package
         self.project = directory / "project"
         self.project.mkdir(parents=True)
         keep = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LANG", "LC_ALL"}
@@ -162,7 +163,7 @@ class HookRunner:
             path.mkdir(exist_ok=True)
             self.env[name] = str(path)
 
-    def invoke(self, prompt: str, turn: str, *, active: bool, index: bool) -> Observation:
+    def invoke(self, prompt: str, turn: str, *, active: bool) -> Observation:
         payload = {
             "hook_event_name": EVENT, "session_id": "benchmark", "turn_id": turn,
             "cwd": str(self.project), "prompt": prompt, "permission_mode": "default",
@@ -176,32 +177,32 @@ class HookRunner:
         if result.returncode or result.stderr:
             detail = result.stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(f"Вызов координатора завершился с кодом {result.returncode}: {detail}")
-        return expect_context(json.loads(result.stdout), self.signals, self.package,
-                              active=active, index=index)
+        return expect_context(json.loads(result.stdout), self.package, active=active)
 
 
 def run(args: argparse.Namespace) -> None:
     before = inputs()
-    signals = catalog_signals()
     binary = build(args.target)
+    subprocess.run([binary, "--package", ROOT, "check-package", ROOT], stdout=sys.stderr, check=True)
+    methods = sum(1 for path in ROOT.glob("skills/*/SKILL.md") if path.is_file())
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory(prefix="fstack-benchmark-") as temporary:
         temporary = Path(temporary).resolve()
 
-        def fresh(name: str, prompt: str, active: bool, index: bool):
+        def fresh(name: str, prompt: str, active: bool):
             def prepare(sample: int):
-                runner = HookRunner(temporary / name / str(sample), binary, ROOT, signals)
-                return lambda: runner.invoke(prompt, "measured", active=active, index=index)
+                runner = HookRunner(temporary / name / str(sample), binary, ROOT)
+                return lambda: runner.invoke(prompt, "measured", active=active)
             return prepare
 
         results = {
-            "cold_inactive": measure(fresh("inactive", "Проверь модуль.", False, False), args.samples),
-            "explicit_activation": measure(fresh("activate", "/faust-mode Проверь модуль.", True, False), args.samples),
+            "cold_inactive": measure(fresh("inactive", "Проверь модуль.", False), args.samples),
+            "explicit_activation": measure(fresh("activate", "/faust-mode Проверь модуль.", True), args.samples),
         }
-        runner = HookRunner(temporary / "continuation", binary, ROOT, signals)
-        runner.invoke("/faust-mode Проверь модуль.", "setup", active=True, index=False)
+        runner = HookRunner(temporary / "continuation", binary, ROOT)
+        runner.invoke("/faust-mode Проверь модуль.", "setup", active=True)
         results["warm_continuation"] = measure(
-            lambda sample: lambda: runner.invoke("Продолжи проверку.", f"turn-{sample}", active=True, index=False),
+            lambda sample: lambda: runner.invoke("Продолжи проверку.", f"turn-{sample}", active=True),
             args.samples, WARMUPS["warm_continuation"],
         )
     if inputs() != before:
@@ -215,11 +216,11 @@ def run(args: argparse.Namespace) -> None:
         "revision": revision, "tracked_changes": dirty, "inputs": before,
         "binary_sha256": binary_hash,
         "build": {"toolchain": "1.90.0", "profile": "release", "locked": True,
-                  "target": args.target, "verified_by": "cargo compiler-artifact from measured sources"},
+                  "target": args.target, "verified_by": BUILD_EVIDENCE},
         "environment": {"system": platform.system(), "release": platform.release(),
                         "machine": platform.machine(), "processor": platform.processor(),
                         "python": platform.python_version()},
-        "settings": {"samples": args.samples, "methods": len(signals), "event": EVENT,
+        "settings": {"samples": args.samples, "methods": methods, "event": EVENT,
                      "cold": "new process and isolated profile; operating-system caches retained"},
         "results": results,
     }
@@ -239,6 +240,16 @@ def validate_result(data: object) -> None:
             raise ValueError("Недостаточно замеров или неверное число методов")
         if settings["event"] != EVENT or set(data["results"]) != set(LABELS):
             raise ValueError("Неверное событие или неполный набор сценариев")
+        if data["schema"] == 3:
+            revision, build, env = data["revision"], data["build"], data["environment"]
+            if (not re.fullmatch(r"[0-9a-f]{40}", revision) or type(data["tracked_changes"]) is not bool
+                    or not re.fullmatch(r"\d+\.\d+\.\d+", build["toolchain"])
+                    or build["profile"] != "release" or build["locked"] is not True
+                    or build["verified_by"] != BUILD_EVIDENCE
+                    or (build["target"] is not None and not re.fullmatch(r"[a-zA-Z0-9_.-]+", build["target"]))
+                    or any(not isinstance(env[k], str) or not env[k].strip()
+                           for k in ("system", "release", "machine", "python"))):
+                raise ValueError("Не подтверждены ревизия, среда или параметры сборки")
         hashes = data["inputs"]
         if set(hashes) != {"runtime_sha256", "package_sha256", "harness_sha256"}:
             raise ValueError("Не зафиксированы входы измерителя")
@@ -275,6 +286,9 @@ def read_result(path: Path) -> dict:
 
 def report(args: argparse.Namespace) -> None:
     data = read_result(args.input)
+    if data["schema"] == 2:
+        print("Исторический замер: при активации передавался полный индекс. Не сравнивайте с schema 3.",
+              file=sys.stderr)
     print(json.dumps({name: summary(result["samples_ms"]) for name, result in data["results"].items()}, ensure_ascii=False))
 
 

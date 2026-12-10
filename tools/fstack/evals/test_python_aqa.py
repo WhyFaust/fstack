@@ -57,7 +57,7 @@ class CorpusChecks(unittest.TestCase):
                 result = self.check(source)
                 self.assertEqual(result["status"], "unavailable", result)
 
-    def test_unittest_setup_and_dependency_errors_are_unavailable(self):
+    def test_unittest_fixture_and_dependency_errors_are_unavailable(self):
         sections = {
             "broken-oracle": "def this_oracle_cannot_compile!",
             "missing-dependency": "import fstack_nonexistent_dependency",
@@ -83,6 +83,24 @@ class CorpusChecks(unittest.TestCase):
                 class DispatchContractTests(unittest.TestCase):
                     def test_one(self):
                         pass
+            """,
+            "class-teardown": """
+                import unittest
+                class DispatchContractTests(unittest.TestCase):
+                    @classmethod
+                    def tearDownClass(cls):
+                        raise RuntimeError('fixture could not stop')
+                    def test_one(self):
+                        self.assertEqual(4, 4)
+            """,
+            "module-cleanup": """
+                import unittest
+                def release():
+                    raise RuntimeError('fixture could not release resources')
+                unittest.addModuleCleanup(release)
+                class DispatchContractTests(unittest.TestCase):
+                    def test_one(self):
+                        self.assertEqual(4, 4)
             """,
             "build-error": """
                 import subprocess

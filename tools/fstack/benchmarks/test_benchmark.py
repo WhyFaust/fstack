@@ -3,7 +3,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import tempfile
 import subprocess
 import sys
@@ -12,8 +12,8 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from benchmark import (RELEASE_TIMES, HookRunner, catalog_signals, expect_context, fingerprint,
-                       measure, measure_releases, read_result, summary)
+from benchmark import (BUILD_EVIDENCE, RELEASE_TIMES, HookRunner, expect_context, fingerprint,
+                       measure, measure_releases, read_result, summary, validate_result)
 
 
 def active_response(root: Path) -> dict:
@@ -22,16 +22,14 @@ def active_response(root: Path) -> dict:
         str(root / "skills/faust-mode/SKILL.md"),
         str(root / "skills/route/SKILL.md"),
         str(root / "docs/skills.md"),
-        "faust-mode — Координировать работу",
-        "route — Выбрать метод",
     ])
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}
 
 
-def recorded_result() -> dict:
+def recorded_result(schema: int = 2) -> dict:
     samples = [1, 2, 3, 4, 20]
-    return {
-        "schema": 2, "kind": "coordinator", "binary_sha256": "a" * 64,
+    result = {
+        "schema": schema, "kind": "coordinator", "binary_sha256": "a" * 64,
         "inputs": {name: "b" * 64 for name in ("runtime_sha256", "package_sha256", "harness_sha256")},
         "settings": {"samples": 5, "methods": 2, "event": "UserPromptSubmit"},
         "results": {
@@ -39,11 +37,18 @@ def recorded_result() -> dict:
                 "samples_ms": list(samples), "median_ms": 3, "p95_ms": 20,
                 "verified": True, "warmups": int(name == "warm_continuation"),
                 "responses": [{"response_sha256": "c" * 64, "context_bytes": 300,
-                               "index_entries": 2 if name == "explicit_activation" else 0}
+                               "index_entries": 2 if schema == 2 and name == "explicit_activation" else 0}
                               for _ in samples],
             } for name in ("cold_inactive", "explicit_activation", "warm_continuation")
         },
     }
+
+    if schema == 3:
+        result.update(revision="1" * 40, tracked_changes=False,
+                      build={"toolchain": "1.90.0", "profile": "release", "locked": True,
+                             "target": None, "verified_by": BUILD_EVIDENCE},
+                      environment={"system": "Linux", "release": "6.9", "machine": "x86_64", "python": "3.12.1"})
+    return result
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -128,7 +133,8 @@ class BenchmarkTests(unittest.TestCase):
             result = recorded_result()
             path.write_text(json.dumps(result), encoding="utf-8")
             self.assertEqual(read_result(path)["schema"], 2)
-            result["schema"] = 3
+            result = recorded_result(3)
+            result["results"]["explicit_activation"]["responses"][0]["index_entries"] = 2
             path.write_text(json.dumps(result), encoding="utf-8")
             with self.assertRaises(ValueError):
                 read_result(path)
@@ -136,6 +142,23 @@ class BenchmarkTests(unittest.TestCase):
                 response["index_entries"] = 0
             path.write_text(json.dumps(result), encoding="utf-8")
             self.assertEqual(read_result(path)["schema"], 3)
+
+    def test_current_report_requires_build_and_source_identity(self):
+        validate_result(recorded_result(3))
+        for field in ("revision", "tracked_changes", "build", "environment"):
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                data = recorded_result(3)
+                del data[field]
+                validate_result(data)
+        for field, value in (("revision", "main"), ("tracked_changes", "false"),
+                             ("build.profile", "debug"), ("build.toolchain", "stable"),
+                             ("build.locked", 1), ("build.target", False),
+                             ("build.verified_by", "unknown"), ("environment.machine", " ")):
+            with self.subTest(invalid=field), self.assertRaises(ValueError):
+                data = recorded_result(3)
+                *parents, key = field.split(".")
+                (data[parents[0]] if parents else data)[key] = value
+                validate_result(data)
 
     def test_paths_have_platform_independent_order(self):
         names = ["skills/a/SKILL.md", "skills/a/agents/openai.yaml", "skills/a/assets/icon.png"]
@@ -162,54 +185,52 @@ class BenchmarkTests(unittest.TestCase):
             moved = path.rename(root / "moved.txt")
             self.assertNotEqual(original, fingerprint([moved], root))
 
-    def test_catalog_covers_installed_methods_and_omits_translation_links(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name in ("faust-mode", "route"):
-                path = root / "skills" / name / "SKILL.md"
-                path.parent.mkdir(parents=True)
-                path.write_text("method", encoding="utf-8")
-            catalog = root / "docs/skills.md"
-            catalog.parent.mkdir()
-            rows = [
-                "| [faust-mode](../skills/faust-mode/SKILL.md) | Координировать работу |",
-                "| [route](../skills/route/SKILL.md) | Выбрать метод, [EN](../skills/route/SKILL.en.md) |",
-            ]
-            catalog.write_text("\n".join(rows), encoding="utf-8")
-            self.assertEqual({"faust-mode": "Координировать работу", "route": "Выбрать метод"}, catalog_signals(root))
-            for invalid in ([rows[0]], [*rows, rows[0]], [rows[0], rows[1].replace("Выбрать метод, ", "")]):
-                with self.subTest(rows=invalid), self.assertRaises(ValueError):
-                    catalog.write_text("\n".join(invalid), encoding="utf-8")
-                    catalog_signals(root)
-
-    def test_context_verifies_activation_and_omits_repeated_index(self):
+    def test_context_records_verified_response_and_byte_count(self):
         root = Path("package").resolve()
-        signals = {"faust-mode": "Координировать работу", "route": "Выбрать метод"}
-        response = active_response(root)
-        observation = expect_context(response, signals, root, active=True, index=True)
-        self.assertEqual(2, observation["index_entries"])
-        self.assertEqual(len(response["hookSpecificOutput"]["additionalContext"].encode()), observation["context_bytes"])
+        value = active_response(root)
+        observation = expect_context(value, root, active=True)
+        self.assertEqual(0, observation["index_entries"])
+        self.assertEqual(len(value["hookSpecificOutput"]["additionalContext"].encode()), observation["context_bytes"])
         self.assertEqual(64, len(observation["response_sha256"]))
-        continuation = deepcopy(response)
-        continuation["hookSpecificOutput"]["additionalContext"] = "\n".join(
-            response["hookSpecificOutput"]["additionalContext"].splitlines()[:-2])
-        self.assertEqual(0, expect_context(continuation, signals, root, active=True, index=False)["index_entries"])
-        inactive = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "Faust-mode выключен."}}
-        self.assertEqual(0, expect_context(inactive, signals, root, active=False, index=False)["index_entries"])
+
+    def test_windows_canonical_paths_identify_the_same_package(self):
+        for path, extended in ((r"C:\package", r"\\?\C:\package"),
+                               (r"\\host\share\package", r"\\?\UNC\host\share\package")):
+            with self.subTest(path=path):
+                root = PureWindowsPath(path)
+                value = active_response(PureWindowsPath(extended))
+                expect_context(value, root, active=True)
+                context = value["hookSpecificOutput"]
+                context["additionalContext"] = context["additionalContext"].replace(
+                    "skills.md", "skills.md.backup",
+                )
+                with self.assertRaises(ValueError):
+                    expect_context(value, root, active=True)
+
+    def test_silent_ordinary_turn_and_inline_policy_are_measured(self):
+        root = Path("package").resolve()
+        self.assertEqual(expect_context({}, root, active=False)["context_bytes"], 0)
+        response = active_response(root)
+        value = response["hookSpecificOutput"]
+        value["additionalContext"] = "\n".join((
+            value["additionalContext"].splitlines()[0],
+            f"База ссылок: {root / 'skills/faust-mode'}.",
+            "# Faust Mode",
+        ))
+        self.assertGreater(expect_context(response, root, active=True)["context_bytes"], 0)
+        value["additionalContext"] += f"\n{root / 'skills/faust-mode/SKILL.md'}"
+        with self.assertRaises(ValueError):
+            expect_context(response, root, active=True)
 
     def test_fast_wrong_or_partial_context_is_rejected(self):
         root = Path("package").resolve()
-        signals = {"faust-mode": "Координировать работу", "route": "Выбрать метод"}
         response = active_response(root)
         context = response["hookSpecificOutput"]["additionalContext"]
         invalid_contexts = [
             "", context.replace("до команды /faust-mode-off", "на этот запрос"),
             context.replace(str(root / "docs/skills.md"), "unknown"),
-            context.replace("route — Выбрать метод", ""),
+            context.replace(str(root / "docs/skills.md"), str(root / "docs/skills.md.backup")),
             context + "\nroute — Выбрать метод",
-            context.replace("route — Выбрать метод", "route — Другое описание"),
-            context.replace("faust-mode — Координировать работу\nroute — Выбрать метод",
-                            "route — Выбрать метод\nfaust-mode — Координировать работу"),
         ]
         invalid_responses = [
             {}, [], {**response, "systemMessage": "message"},
@@ -219,10 +240,11 @@ class BenchmarkTests(unittest.TestCase):
         ]
         for value in invalid_responses:
             with self.subTest(response=value), self.assertRaises(ValueError):
-                expect_context(value, signals, root, active=True, index=True)
-        for active in (False, True):
-            with self.subTest(unexpected_index=active), self.assertRaises(ValueError):
-                expect_context(response, signals, root, active=active, index=False)
+                expect_context(value, root, active=True)
+        for inactive in (context, "Faust-mode выключен.\nroute — Выбрать метод"):
+            with self.subTest(inactive=inactive), self.assertRaises(ValueError):
+                expect_context({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                       "additionalContext": inactive}}, root, active=False)
 
     def test_hook_process_uses_isolated_profile_and_official_entrypoint(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -232,8 +254,8 @@ class BenchmarkTests(unittest.TestCase):
             }).encode())
             with patch.dict(os.environ, {"CODEX_HOME": "/live-profile", "FSTACK_FAULT": "1", "API_TOKEN": "secret"}), \
                     patch("benchmark.subprocess.run", return_value=completed) as run:
-                runner = HookRunner(root, root / "fstack", root / "package", {"route": "Выбрать метод"})
-                runner.invoke("Проверь модуль.", "turn-1", active=False, index=False)
+                runner = HookRunner(root, root / "fstack", root / "package")
+                runner.invoke("Проверь модуль.", "turn-1", active=False)
             command = run.call_args.args[0]
             options = run.call_args.kwargs
             self.assertEqual([str(root / "fstack"), "--package", str(root / "package"), "hook", "UserPromptSubmit"], command)

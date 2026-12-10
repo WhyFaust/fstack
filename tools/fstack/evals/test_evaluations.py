@@ -12,12 +12,28 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import app_server
+from check_skill_invocation import check_hook_context
 import corpus
 import evaluate
 import verdicts
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_inline_coordinator_uses_directory_identity_not_catalog_spelling(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            directory = root / "skills/faust-mode"
+            directory.mkdir(parents=True)
+            file = directory / "SKILL.md"
+            body = "# Faust Mode\n\nРаботай напрямую."
+            file.write_text("---\nname: faust-mode\n---\n\n" + body, encoding="utf-8")
+            alias = directory / ".." / directory.name
+            hook = f"В этом чате включён faust-mode. База ссылок: {alias}.\n\n{body}"
+            check_hook_context([hook, f"Нативный список: {file}"], root, {}, active=True)
+            for raw in (hook.replace(str(alias), str(root)), f"{hook}\n{file}"):
+                with self.assertRaises(RuntimeError):
+                    check_hook_context([raw], root, {}, active=True)
+
     def test_corpus_rejects_failure_from_an_unrelated_missing_helper(self):
         case = {"id": "python-manifest-fails-as-unit", "split": "development",
                 "before_failure": [" : MANIFEST_DRAINS_SIBLING"]}
@@ -63,6 +79,21 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate.schedule({**plan, "cases": ["one", "one", "two"]})
 
+    def test_evaluation_cache_honors_only_absolute_override_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for setting, parent in ((str(root / "custom"), root / "custom"),
+                                    ("relative-cache", root / ".cache"),
+                                    ("", root / ".cache")):
+                with self.subTest(setting=setting), \
+                        patch.dict(evaluate.os.environ, {"XDG_CACHE_HOME": setting}), \
+                        patch.object(Path, "home", return_value=root):
+                    with evaluate.temporary_area("case-") as area:
+                        path = Path(area)
+                        self.assertEqual(path.parent, parent / "fstack-evaluations")
+                        self.assertTrue(path.is_dir())
+                    self.assertFalse(path.exists())
+
     def test_reservation_keeps_first_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "result.json"
@@ -81,6 +112,7 @@ class EvaluationTests(unittest.TestCase):
     def test_judge_preserves_interruption_and_refuses_changed_artifacts(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
             root = Path(directory)
+            stack.enter_context(patch.dict(evaluate.os.environ, {"XDG_CACHE_HOME": str(root / "cache")}))
             plan = {"cases": ["one"], "repetitions": 1, "seed": 17, "artifacts_only": True,
                     "variants": [{"id": "baseline"}, {"id": "candidate"}]}
             args = SimpleNamespace(plan=root / "plan.json", bank=root / "bank.json", repo=root,
@@ -97,7 +129,6 @@ class EvaluationTests(unittest.TestCase):
                     "patch_sha256": corpus.digest(""), "artifact_sha256": corpus.digest(corpus.snapshot(target / "artifact"))})
             for target, name, options in [
                 (evaluate, "check_plan", {}), (evaluate, "report", {}),
-                (Path, "home", {"return_value": root}),
                 (evaluate, "calibration_ready", {"return_value": True}),
                 (evaluate.subprocess, "check_output", {"return_value": "fixture"}),
                 (corpus, "cases", {"return_value": [{"id": "one", "prompt": "Task", "criteria": ["Correct"]}]}),
@@ -184,13 +215,13 @@ class DispatchContractTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
             root = Path(directory)
+            stack.enter_context(patch.dict(evaluate.os.environ, {"XDG_CACHE_HOME": str(root / "cache")}))
             args = SimpleNamespace(plan=root / "plan.json", bank=root / "bank.json", repo=root,
                                    codex="codex", auth_home=root, max_attempts=1)
             evaluate.write(args.plan, {"variants": [{"id": "candidate"}], "model": "model",
                                       "effort": "low", "timeout_seconds": 30})
             for target, name, options in [
                 (evaluate, "check_plan", {}), (evaluate, "report", {}),
-                (Path, "home", {"return_value": root}),
                 (evaluate, "schedule", {"return_value": [{"case": "cache", "repeat": 0, "variant": "candidate"}]}),
                 (evaluate, "isolation", {"return_value": {"passed": True}}),
                 (evaluate, "sandbox_prefix", {"return_value": []}),
@@ -300,6 +331,21 @@ class DispatchContractTests(unittest.TestCase):
             run["elapsed_seconds"] = 10 if run["variant"] == "baseline" else 1
         runs[-1]["elapsed_seconds"] = 13
         self.assertEqual(self.decide((plan, cases, runs, judgments)), "revise")
+
+    def test_large_target_cannot_hide_repeatable_cost_increase_on_control(self):
+        plan, cases, runs, judgments = self.fixture()
+        plan["efficiency"] = {"metric": "tokens", "minimum_percent": 50}
+        for judgment in judgments:
+            judgment["verdict"]["winner"] = "tie"
+        for run in runs:
+            tokens = 100
+            if run["variant"] == "candidate":
+                tokens = 143 if cases[run["case"]]["split"] == "control" else 45
+            run.update(thread_id="root", usage={"root": {"total": {"totalTokens": tokens}}})
+        result = verdicts.compare(plan, cases, runs, judgments, "baseline", "candidate", True, False)
+        self.assertEqual(result["decision"], "revise")
+        self.assertEqual(result["efficiency"]["repeated_increases"],
+                         [case for case in plan["cases"] if cases[case]["split"] == "control"])
 
     def test_runner_exposes_deadline_and_retains_observed_reply_on_timeout(self):
         with patch.object(app_server, "Server") as create:

@@ -398,16 +398,14 @@ fn new_skill_can_be_checked_before_catalog_registration() {
         "policy:\n  allow_implicit_invocation: false\n",
     )
     .unwrap();
-    let body = "---\nname: bisect\ndescription: Найти регрессию.\ndisable-model-invocation: true\nmetadata:\n  version: 1.0.0\n---\n[Каталог](../../docs/skills.md#проверка)\n";
+    let body = "---\nname: bisect\ndescription: Найти регрессию.\ndisable-model-invocation: true\nmetadata:\n  version: 1.0.0\n---\nНайди регрессию.\n";
     for (before, after, expected_error) in [
         ("version: 1.0.0", "version: 0.1.0", "начальная версия"),
         (
-            "[Каталог](../../docs/skills.md#проверка)",
             "Найди регрессию.",
-            "нет ссылки",
+            "[Справка](../../docs/skills.md#ошибка)",
+            "нет раздела",
         ),
-        ("md#проверка", "md#ошибка", "нет раздела"),
-        ("[Каталог]", "![Каталог]", "нет ссылки"),
     ] {
         fs::write(folder.join("SKILL.md"), body.replace(before, after)).unwrap();
         assert!(check_new_skill(root, "bisect")
@@ -416,12 +414,12 @@ fn new_skill_can_be_checked_before_catalog_registration() {
     }
     fs::write(
         folder.join("SKILL.md"),
-        body.replace("../../docs/", "/docs/") + "[English](./SKILL_en.md)",
+        body.to_owned() + "[English](./SKILL_en.md)",
     )
     .unwrap();
     fs::write(
         folder.join("SKILL_en.md"),
-        body.replace("../../docs/", "./../../docs/") + "[Русский](./SKILL.md)",
+        body.to_owned() + "[Русский](./SKILL.md)",
     )
     .unwrap();
     check_new_skill(root, "bisect").unwrap();
@@ -451,10 +449,10 @@ fn complete_package_accepts_minimal_skills_with_explicit_invocation() {
     let temp = tempfile::tempdir().unwrap();
     let package = temp.path().join("package");
     copy_tree(&root(), &package);
-    let folder = package.join("skills/no-comments");
+    let folder = package.join("skills/simplify");
     let skill = folder.join("SKILL.md");
     let ui = folder.join("agents/openai.yaml");
-    let header = "---\nname: no-comments\ndescription: Проверяет код.\n";
+    let header = "---\nname: simplify\ndescription: Проверяет код.\n";
     let body = "---\n\nПроверь код.\n";
     let policy = "policy:\n  allow_implicit_invocation: false\n";
 
@@ -466,10 +464,18 @@ fn complete_package_accepts_minimal_skills_with_explicit_invocation() {
     fs::write(&ui, policy).unwrap();
     check(&package).unwrap();
 
-    for (number, expected) in [("broken", "верси"), ("1.0.0", "нет ссылки")] {
-        fs::write(&skill, format!("{header}metadata:\n  version: \"{number}\"\ndisable-model-invocation: true\n{body}")).unwrap();
-        assert!(check(&package).unwrap_err().contains(expected));
-    }
+    fs::write(
+        &skill,
+        format!("{header}metadata:\n  version: \"1.0.0\"\ndisable-model-invocation: true\n{body}"),
+    )
+    .unwrap();
+    check(&package).unwrap();
+    fs::write(
+        &skill,
+        format!("{header}metadata:\n  version: broken\ndisable-model-invocation: true\n{body}"),
+    )
+    .unwrap();
+    assert!(check(&package).unwrap_err().contains("верси"));
 
     for empty in ["", "\r\n \t\r\n"] {
         fs::write(
@@ -657,13 +663,13 @@ fn case_variants_cannot_skip_validation() {
     let temp = tempfile::tempdir().unwrap();
     let package = temp.path().join("package");
     copy_tree(&root(), &package);
-    let skill = package.join("skills/no-comments/SKILL.md");
+    let skill = package.join("skills/simplify/SKILL.md");
     let original = read(&skill).unwrap();
     let interim = skill.with_file_name("renaming.tmp");
     fs::rename(&skill, &interim).unwrap();
     let lower = skill.with_file_name("skill.md");
     fs::rename(interim, &lower).unwrap();
-    fs::write(&lower, original.replace("name: no-comments", "name: 123")).unwrap();
+    fs::write(&lower, original.replace("name: simplify", "name: 123")).unwrap();
     assert!(check(&package).is_err());
     fs::write(&lower, original).unwrap();
     check(&package).unwrap();

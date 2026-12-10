@@ -39,6 +39,7 @@ def run(oracle, class_name, test_name, candidate_modules):
             )
 
         def addError(self, test, err):
+            self.fixture_error |= not isinstance(test, unittest.TestCase)
             self.record_error(err)
             super().addError(test, err)
 

@@ -23,7 +23,7 @@ def compare_efficiency(plan, cases, attempts, left, right, quality_losses):
     objective = plan["efficiency"]
     metric, minimum = objective["metric"], objective["minimum_percent"]
     samples = []
-    wins = Counter()
+    wins, increases = Counter(), Counter()
     degraded = False
     for case in plan["cases"]:
         for repeat in range(plan["repetitions"]):
@@ -35,9 +35,12 @@ def compare_efficiency(plan, cases, attempts, left, right, quality_losses):
             if percent is not None:
                 if percent >= minimum:
                     wins[case] += 1
+                if candidate > baseline:
+                    increases[case] += 1
                 degraded |= percent <= -minimum
     repeated = {case for case, count in wins.items() if count > plan["repetitions"] / 2}
-    if quality_losses or degraded:
+    repeated_increases = sorted(case for case, count in increases.items() if count > plan["repetitions"] / 2)
+    if quality_losses or degraded or repeated_increases:
         decision, reason = "revise", "Обнаружено ухудшение качества или расхода"
     elif any(sample["saving_percent"] is None for sample in samples):
         decision, reason = "inconclusive", "Для расхода отсутствуют измерения"
@@ -47,7 +50,8 @@ def compare_efficiency(plan, cases, attempts, left, right, quality_losses):
         decision, reason = "reject", "Ни один замер не достиг порога экономии"
     else:
         decision, reason = "inconclusive", "Экономия недостаточно повторяется на контрольных задачах"
-    return decision, reason, {**objective, "samples": samples, "repeated_wins": sorted(repeated)}
+    return decision, reason, {**objective, "samples": samples, "repeated_wins": sorted(repeated),
+                               "repeated_increases": repeated_increases}
 
 
 def compare(plan, cases, results, judgments, left, right, calibrated, stale):

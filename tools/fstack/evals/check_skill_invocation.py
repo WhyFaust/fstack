@@ -31,16 +31,12 @@ def check_mr_route(instruction: str, coordinator: Path, watch_pr: Path, merge: P
     if not route or (coordinator.parent / route[1]).resolve() != watch_pr:
         raise RuntimeError("В инструкции координатора нет перехода к установленному watch-pr до сопровождения или записи")
     watch_instruction = watch_pr.read_text(encoding="utf-8")
-    for label, action in [("approval", "одобрения"), ("merge", "слияния")]:
+    for label, destination in (
+        ("approval", merge.parent / "references" / "approval.md"), ("merge", merge),
+    ):
         link = re.search(rf"\[{label}\]\(([^)#]+)(?:#[^)]+)?\)", watch_instruction)
-        if not link or (watch_pr.parent / link[1]).resolve() != merge:
-            raise RuntimeError(f"Из watch-pr нет перехода к установленному merge для {action}")
-
-
-def check_quote_guard(name: str, instruction: str) -> None:
-    guard = "Цитата не включает навык."
-    if guard not in " ".join(instruction.split()):
-        raise RuntimeError(f"В переданном тексте {name} нет правила для цитирования")
+        if not link or (watch_pr.parent / link[1]).resolve() != destination or not destination.is_file():
+            raise RuntimeError(f"Из watch-pr нет перехода к установленному {label}")
 
 
 class ResponsesHandler(BaseHTTPRequestHandler):
@@ -204,6 +200,8 @@ def check_without_hooks(codex: str, home: Path, workspace: Path, provider: Threa
         server.initialize(time.monotonic() + 60)
         for label, prompt, expected in (
             ("explicit", f"$fstack:how {CONTEXT_QUESTION}", {"fstack:how"}),
+            ("ordinary", "Объясни, что делает fstack:why.", set()),
+            # Some client versions load dollar-prefixed mentions even inside backticks.
             ("quoted", "Объясни пример команды в документации: `$fstack:why`.", None),
         ):
             texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
@@ -217,9 +215,8 @@ def check_without_hooks(codex: str, home: Path, workspace: Path, provider: Threa
                 measured = context_sizes(provider.inputs[0], sources, signals)
                 if measured["hook_bytes"] or not measured["skill_body_bytes"]:
                     raise RuntimeError("Замер прямого вызова не выделил тело навыка без хуков")
-            if label == "quoted":
-                for name in loaded:
-                    check_quote_guard(name, sources[name])
+            if label == "quoted" and not loaded <= {"fstack:why"}:
+                raise RuntimeError(f"Цитата загрузила посторонний навык: {sorted(loaded)}")
             observed[label] = sorted(loaded)
     finally:
         server.close()
@@ -241,18 +238,32 @@ def catalog_signals(root: Path, entries: dict[str, Path]) -> dict[str, str]:
 def check_hook_context(texts: list[str], root: Path, signals: dict[str, str], *,
                        active: bool, startup_only: bool = False):
     context = "\n".join(texts)
-    mode = "В этом чате включён faust-mode" if active else "Faust-mode выключен."
-    if mode not in context:
-        raise RuntimeError(f"В контексте текущего запроса отсутствует сообщение хука {mode!r}")
-    if not active and "В этом чате включён faust-mode" in context:
-        raise RuntimeError("Обычный запрос получил приглашение активного координатора")
-    if active and any(str(root / path) not in context
-                      for path in ("skills/faust-mode/SKILL.md", "skills/route/SKILL.md", "docs/skills.md")):
-        raise RuntimeError("Активный хук не передал установленные пути координатора, маршрутизатора и каталога")
+    detected = "В этом чате включён faust-mode" in context
+    if detected != active:
+        raise RuntimeError(f"Контекст координатора: ожидался активный={active}, получен {detected}")
+    if active:
+        path = root / "skills/faust-mode/SKILL.md"
+        inline = [text for text in texts if "База ссылок:" in text]
+        if inline:
+            match = re.search(r"База ссылок: (.+)\.$", inline[0], re.M)
+            try:
+                same_base = bool(match and Path(match[1]).samefile(path.parent))
+            except (OSError, ValueError):
+                same_base = False
+            if len(inline) != 1 or not same_base or str(path) in inline[0]:
+                raise RuntimeError("Хук должен указать базу ссылок без пути к уже переданной инструкции")
+        elif str(path) not in context:
+            raise RuntimeError("Активный хук не указал файл координатора")
+        if "# Faust Mode" in context or not startup_only:
+            body = path.read_text(encoding="utf-8").split("\n---\n", 1)[1].strip()
+            if context.count(body) != 1:
+                raise RuntimeError("Активный хук не передал инструкцию ровно один раз")
+        elif any(str(root / path) not in context for path in ("skills/route/SKILL.md", "docs/skills.md")):
+            raise RuntimeError("Старый выпуск не передал пути выбора навыка")
     if startup_only:
         return
-    if str(root / "docs/pr-description.md") not in context:
-        raise RuntimeError("Хук потерял правила для создания и обновления описаний PR/MR")
+    if str(root / "docs/pr-description.md") in context or str(root / "docs/skills.md") in context:
+        raise RuntimeError("Хук передал лишний абсолютный путь к общему справочнику")
     for name, signal in signals.items():
         if f"{name} — {signal}" in context:
             raise RuntimeError(f"Хук передал строку каталога {name!r} вместе со ссылкой")
@@ -317,7 +328,43 @@ def windows_hook_probe(package: Path, scratch: Path) -> Path:
     return market
 
 
-def check(package: Path, codex: str, scratch: Path, *, measure_cold: bool = False) -> dict:
+def compare_installed(server: Server, provider: ThreadingHTTPServer, codex: str, plain_home: Path, config: str,
+                      workspace: Path, root: Path, sources: dict, signals: dict) -> list[dict]:
+    plain_home.mkdir(parents=True)
+    (plain_home / "config.toml").write_text(config, encoding="utf-8")
+    plain = Server(codex, plain_home, workspace, isolated_user=True)
+    samples = []
+    try:
+        plain.initialize(time.monotonic() + 60)
+        groups = plain.request("skills/list", {"cwds": [str(workspace)], "forceReload": True},
+                               time.monotonic() + 60)["data"]
+        if not groups or any(group.get("errors") or any(
+                skill.get("pluginId") == "fstack@fstack" for skill in group["skills"]) for group in groups):
+            raise RuntimeError("Чистый профиль не изолирован от fstack")
+        for client in (plain, server):
+            turn_texts(client, provider, start_thread(client, workspace, ephemeral=False), CONTEXT_QUESTION)
+        for i in range(6):
+            prompt = (CONTEXT_QUESTION, "Проверь изменение.", "Предложи один автотест для API.")[i % 3]
+            pair = dict(prompt=prompt)
+            arms = (("plain", plain), ("installed_always", server))
+            for label, client in (arms if i % 2 == 0 else arms[::-1]):
+                start = time.monotonic()
+                session = start_thread(client, workspace, ephemeral=False)
+                texts = turn_texts(client, provider, session, prompt)
+                elapsed = time.monotonic() - start
+                active = client is server
+                check_hook_context(texts, root, signals, active=active)
+                sizes = context_sizes(provider.inputs[0], sources, signals)
+                if bool(sizes["hook_bytes"]) != active or sizes["skill_body_bytes"]:
+                    raise RuntimeError("Парный замер передал неверный контекст")
+                pair[label] = dict(seconds=elapsed, bytes_total=sum(sizes.values()), **sizes)
+            samples.append(pair)
+    finally:
+        plain.close()
+    return samples
+
+
+def check(package: Path, codex: str, scratch: Path, *, measure_cold: bool = False, compare: bool = False) -> dict:
     home = scratch / "profile"
     workspace = scratch / "workspace"
     home.mkdir()
@@ -336,7 +383,7 @@ def check(package: Path, codex: str, scratch: Path, *, measure_cold: bool = Fals
 
     with ThreadingHTTPServer(("127.0.0.1", 0), ResponsesHandler) as provider:
         provider.inputs = []
-        (home / "config.toml").write_text(f'''model = "gpt-6.2-sol"
+        config = f'''model = "gpt-6.2-sol"
 model_provider = "fixture"
 check_for_update_on_startup = false
 [features]
@@ -350,7 +397,8 @@ wire_api = "responses"
 supports_websockets = false
 request_max_retries = 0
 stream_max_retries = 0
-''', encoding="utf-8")
+'''
+        (home / "config.toml").write_text(config, encoding="utf-8")
         run("plugin", "marketplace", "add", str(marketplace))
         installed = json.loads(run("plugin", "add", "fstack@fstack", "--json"))
         root = Path(installed["installedPath"]).resolve()
@@ -430,9 +478,10 @@ stream_max_retries = 0
                 raise RuntimeError("Codex не обнаружил все включённые навыки по установленным путям")
             improvement = "Изучи весь проект и предложи, какие улучшения взять в работу."
             cases = [("Проверь изменение.", None),
+                     ("Какой статус у GitLab MR !12?", None),
                      (improvement, None),
                      (f"$fstack:audit {improvement}", "fstack:audit"),
-                     ("Объясни разницу между why, how и test-update в каталоге навыков.", None)]
+                     ("Объясни разницу между why, how и test-setup в каталоге навыков.", None)]
             manifest = json.loads((root / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
             route_prompt = next((prompt for prompt in manifest["interface"]["defaultPrompt"]
                                  if prompt.startswith("$fstack:route ")), None)
@@ -442,7 +491,14 @@ stream_max_retries = 0
             cases.extend((f"${name} Проверь доступность инструкции.", name) for name in sources
                          if name not in {"fstack:audit", "fstack:faust-mode", "fstack:why", "fstack:route"})
             cases.append(("$fstack:why По истории проекта выясни причину решения.", "fstack:why"))
-            cases.append(("$fstack:faust-mode Проверь состояние существующего GitLab MR.", "fstack:faust-mode"))
+            cases.append(("$fstack:faust-mode Доведи текущий GitLab MR до Ready по правилам проекта.", "fstack:faust-mode"))
+            optional_procedures = {
+                "fstack:watch-pr": ("gitlab.md", "wait.md"),
+                "fstack:merge": ("approval.md", "merge.md"),
+                "fstack:python": ("aqa.md", "collection.md", "asyncio.md"),
+                "fstack:plan": ("from-id.md", "codex.md"),
+            }
+            observed = {}
             for prompt, selected in cases:
                 texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
                 loaded = {name for name, source in sources.items() if any(source in text for text in texts)}
@@ -453,7 +509,12 @@ stream_max_retries = 0
                         f"Ожидалось {sorted(expected)}, получено {sorted(loaded)}."
                     )
                 if selected is not None:
-                    check_quote_guard(selected, sources[selected])
+                    observed[selected] = len(sources[selected].encode("utf-8"))
+                    for filename in optional_procedures.get(selected, ()):
+                        reference = entries[selected].parent / "references" / filename
+                        body = reference.read_text(encoding="utf-8").strip()
+                        if any(body in text for text in texts):
+                            raise RuntimeError(f"Необязательная справка {filename} загружена вместе с {selected}")
                 if selected == "fstack:faust-mode":
                     instruction = next(text for text in texts if sources[selected] in text)
                     check_mr_route(instruction, entries[selected], entries["fstack:watch-pr"], entries["fstack:merge"])
@@ -463,12 +524,11 @@ stream_max_retries = 0
                     except RuntimeError as exc:
                         raise RuntimeError(f"Запрос {prompt!r}: {exc}") from exc
 
-            quoted = "Объясни пример команды в документации: `$fstack:why`."
+            quoted = "В документации написано `/faust-mode`. Что это значит?"
             texts = turn_texts(server, provider, start_thread(server, workspace), quoted)
             check_hook_context(texts, root, signals, active=False)
-            for name, source in sources.items():
-                if any(source in text for text in texts):
-                    check_quote_guard(name, source)
+            if any(source in text for source in sources.values() for text in texts):
+                raise RuntimeError("Цитата команды координатора загрузила навык")
 
             thread_id = start_thread(server, workspace)
             texts = turn_texts(server, provider, thread_id, "/faust-mode Разберись, почему выбрали этот формат.")
@@ -482,6 +542,22 @@ stream_max_retries = 0
             ]:
                 texts = turn_texts(server, provider, thread_id, prompt)
                 check_hook_context(texts, root, signals, active=active)
+
+            # Measure the full request, not the current-turn suffix from input_texts().
+            # A prior copy in these requests is not a guarantee of retention after compaction.
+            continued = start_thread(server, workspace, ephemeral=False)
+            policy_history = []
+            for index in range(5):
+                prompt = "/faust-mode" if index == 0 else f"Продолжи задачу, шаг {index}."
+                texts = turn_texts(server, provider, continued, prompt)
+                check_hook_context(texts, root, signals, active=True)
+                payload = provider.inputs[0]
+                policy_history.append({
+                    "turn": index + 1,
+                    "full_request_hook_bytes": context_sizes(payload, sources, signals)["hook_bytes"],
+                    "current_hook_bytes": sum(len(text.encode("utf-8")) for text in texts
+                                              if text.startswith("В этом чате включён faust-mode")),
+                })
 
             manual_thread = start_thread(server, workspace, ephemeral=False)
             texts = turn_texts(server, provider, manual_thread,
@@ -500,6 +576,9 @@ stream_max_retries = 0
 
             if mode_default() != "manual" or mode_default("always") != "always" or mode_default() != "always":
                 raise RuntimeError("Записанная настройка автовключения не читается из профиля")
+            native_pairs = compare_installed(
+                server, provider, codex, scratch / "plain" / "profile", config, workspace, root, sources, signals,
+            ) if compare else []
             profile_thread = start_thread(server, workspace, ephemeral=False)
             for prompt, active, profile in [
                 ("Проверь проект без ручной команды.", True, True),
@@ -530,7 +609,7 @@ stream_max_retries = 0
                 texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
                 check_hook_context(texts, root, signals, active=active)
                 contexts[label] = context_sizes(provider.inputs[0], sources, signals)
-                if not contexts[label]["hook_bytes"] or contexts[label]["skill_body_bytes"]:
+                if bool(contexts[label]["hook_bytes"]) != active or contexts[label]["skill_body_bytes"]:
                     raise RuntimeError(f"Замер {label} не подтвердил контекст хука без тел навыков")
             without_hooks, contexts["explicit_without_hooks"] = check_without_hooks(
                 codex, home, workspace, provider, sources, signals,
@@ -555,7 +634,10 @@ stream_max_retries = 0
           "цитаты, вызов без хуков, правила двух проектов, ручное переключение и профиль.")
     return {"kind": "client-fixture", "model_run": False, "client": run("--version").strip(),
             "runtime_id": runtime_id, "project_isolation": projects, "without_hooks": without_hooks,
-            "verified_skills": len(sources), "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts}
+            "verified_skills": len(sources), "delivered_skills": sorted(sources),
+            "explicit_skill_body_utf8_bytes": observed,
+            "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts,
+            "continued_context_utf8_bytes": policy_history, "native_pairs": native_pairs}
 
 
 if __name__ == "__main__":
@@ -575,7 +657,7 @@ if __name__ == "__main__":
     for _ in range(args.cold_samples or 1):
         with tempfile.TemporaryDirectory(prefix="fstack-skill-check-") as directory:
             sample = check(args.package.resolve(), args.codex, Path(directory).resolve(strict=True),
-                           measure_cold=args.cold_samples is not None)
+                           measure_cold=args.cold_samples is not None, compare=args.trace_output is not None)
             if args.cold_samples is not None:
                 samples.append(sample)
             elif args.trace_output is not None:

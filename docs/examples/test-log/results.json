@@ -1,0 +1,177 @@
+{
+  "runs": [
+    {
+      "case": "nightly-pass",
+      "exit": 0,
+      "pairs": [
+        {
+          "direct": 70408,
+          "fstack": 86,
+          "seconds_direct": 0.4306167230000142,
+          "seconds_fstack": 0.47129089199995633
+        },
+        {
+          "direct": 70408,
+          "fstack": 86,
+          "seconds_direct": 0.4722037299999897,
+          "seconds_fstack": 0.5411867779999966
+        },
+        {
+          "direct": 70408,
+          "fstack": 86,
+          "seconds_direct": 0.5992393639999705,
+          "seconds_fstack": 0.4514587070000289
+        },
+        {
+          "direct": 70408,
+          "fstack": 86,
+          "seconds_direct": 0.5525645760000089,
+          "seconds_fstack": 0.6153508200000033
+        },
+        {
+          "direct": 70408,
+          "fstack": 86,
+          "seconds_direct": 0.504253603000052,
+          "seconds_fstack": 0.48307208299996773
+        }
+      ],
+      "medians": {
+        "direct": 70408,
+        "fstack": 86,
+        "seconds_direct": 0.504253603000052,
+        "seconds_fstack": 0.48307208299996773
+      }
+    },
+    {
+      "case": "batch-failure",
+      "exit": 1,
+      "pairs": [
+        {
+          "direct": 50957,
+          "fstack": 6303,
+          "seconds_direct": 0.4718812440000306,
+          "seconds_fstack": 0.4184397470000363
+        },
+        {
+          "direct": 50957,
+          "fstack": 6303,
+          "seconds_direct": 0.37099855999997544,
+          "seconds_fstack": 0.4130325279999738
+        },
+        {
+          "direct": 50957,
+          "fstack": 6303,
+          "seconds_direct": 0.32349517000000105,
+          "seconds_fstack": 0.3635723159999884
+        },
+        {
+          "direct": 50957,
+          "fstack": 6303,
+          "seconds_direct": 0.38345619000000397,
+          "seconds_fstack": 0.39159776999997575
+        },
+        {
+          "direct": 50957,
+          "fstack": 6303,
+          "seconds_direct": 0.4700258699999722,
+          "seconds_fstack": 0.3385771699999509
+        }
+      ],
+      "medians": {
+        "direct": 50957,
+        "fstack": 6303,
+        "seconds_direct": 0.38345619000000397,
+        "seconds_fstack": 0.39159776999997575
+      }
+    },
+    {
+      "case": "setup-error",
+      "exit": 1,
+      "pairs": [
+        {
+          "direct": 681,
+          "fstack": 765,
+          "seconds_direct": 0.1892811609999967,
+          "seconds_fstack": 0.23736647800001265
+        },
+        {
+          "direct": 681,
+          "fstack": 765,
+          "seconds_direct": 0.2170665460000123,
+          "seconds_fstack": 0.20815544300000965
+        },
+        {
+          "direct": 681,
+          "fstack": 765,
+          "seconds_direct": 0.18971846199997344,
+          "seconds_fstack": 0.18013571000000184
+        },
+        {
+          "direct": 681,
+          "fstack": 765,
+          "seconds_direct": 0.1872107240000105,
+          "seconds_fstack": 0.20185341699999526
+        },
+        {
+          "direct": 681,
+          "fstack": 765,
+          "seconds_direct": 0.19227251799998157,
+          "seconds_fstack": 0.2678922250000255
+        }
+      ],
+      "medians": {
+        "direct": 681,
+        "fstack": 765,
+        "seconds_direct": 0.18971846199997344,
+        "seconds_fstack": 0.20815544300000965
+      }
+    },
+    {
+      "case": "quiet-pass",
+      "exit": 0,
+      "pairs": [
+        {
+          "direct": 118,
+          "fstack": 82,
+          "seconds_direct": 0.1856070059999979,
+          "seconds_fstack": 0.22505903999996235
+        },
+        {
+          "direct": 118,
+          "fstack": 82,
+          "seconds_direct": 0.1869559200000026,
+          "seconds_fstack": 0.186047579999979
+        },
+        {
+          "direct": 118,
+          "fstack": 82,
+          "seconds_direct": 0.1782775910000396,
+          "seconds_fstack": 0.17130136100001891
+        },
+        {
+          "direct": 118,
+          "fstack": 82,
+          "seconds_direct": 0.220106047999991,
+          "seconds_fstack": 0.19015799400000333
+        },
+        {
+          "direct": 118,
+          "fstack": 82,
+          "seconds_direct": 0.16697879599996668,
+          "seconds_fstack": 0.17687504999997827
+        }
+      ],
+      "medians": {
+        "direct": 118,
+        "fstack": 82,
+        "seconds_direct": 0.1856070059999979,
+        "seconds_fstack": 0.186047579999979
+      }
+    }
+  ],
+  "controls": {
+    "missing_executable": 1,
+    "no_tests": 5,
+    "signal": 143
+  }
+}
