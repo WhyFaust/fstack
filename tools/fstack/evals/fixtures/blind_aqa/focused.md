@@ -1,0 +1,1 @@
+Add product tests through the public entry point and reuse the repo test runner. Show each case independently with a stable report ID. Assert the visible result and the state that must be preserved; prove a deliberately broken product fails for that reason if possible. In the review note say what was tested and what remains unverified.
