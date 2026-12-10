@@ -12,12 +12,28 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import app_server
+from check_skill_invocation import check_hook_context
 import corpus
 import evaluate
 import verdicts
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_inline_coordinator_uses_directory_identity_not_catalog_spelling(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            directory = root / "skills/faust-mode"
+            directory.mkdir(parents=True)
+            file = directory / "SKILL.md"
+            body = "# Faust Mode\n\nРаботай напрямую."
+            file.write_text("---\nname: faust-mode\n---\n\n" + body, encoding="utf-8")
+            alias = directory / ".." / directory.name
+            hook = f"В этом чате включён faust-mode. База ссылок: {alias}.\n\n{body}"
+            check_hook_context([hook, f"Нативный список: {file}"], root, {}, active=True)
+            for raw in (hook.replace(str(alias), str(root)), f"{hook}\n{file}"):
+                with self.assertRaises(RuntimeError):
+                    check_hook_context([raw], root, {}, active=True)
+
     def test_corpus_rejects_failure_from_an_unrelated_missing_helper(self):
         case = {"id": "python-manifest-fails-as-unit", "split": "development",
                 "before_failure": [" : MANIFEST_DRAINS_SIBLING"]}

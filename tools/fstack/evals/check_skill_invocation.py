@@ -243,8 +243,14 @@ def check_hook_context(texts: list[str], root: Path, signals: dict[str, str], *,
         raise RuntimeError(f"Контекст координатора: ожидался активный={active}, получен {detected}")
     if active:
         path = root / "skills/faust-mode/SKILL.md"
-        if "База ссылок:" in context:
-            if f"База ссылок: {path.parent}." not in context or str(path) in context:
+        inline = [text for text in texts if "База ссылок:" in text]
+        if inline:
+            match = re.search(r"База ссылок: (.+)\.$", inline[0], re.M)
+            try:
+                same_base = bool(match and Path(match[1]).samefile(path.parent))
+            except (OSError, ValueError):
+                same_base = False
+            if len(inline) != 1 or not same_base or str(path) in inline[0]:
                 raise RuntimeError("Хук должен указать базу ссылок без пути к уже переданной инструкции")
         elif str(path) not in context:
             raise RuntimeError("Активный хук не указал файл координатора")
