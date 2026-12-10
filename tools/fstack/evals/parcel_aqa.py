@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 import re
@@ -10,9 +9,8 @@ from typing import NamedTuple
 import xml.etree.ElementTree as ET
 
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "blind_aqa"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "parcel_aqa"
 IDS = ("041", "042")
-CANDIDATES = ("1", "2", "3", "positive", "negative")
 NORMALIZE = "parcel.strip().upper()"
 DUPLICATE = 'raise ValueError("already scanned")'
 MUTATIONS = (
@@ -57,7 +55,7 @@ def pytest_run(work: Path, product: str, selection: str | None = None) -> dict[s
 
 
 def score(source: Path, reference: str) -> Score:
-    with tempfile.TemporaryDirectory(prefix="fstack-blind-aqa-") as directory:
+    with tempfile.TemporaryDirectory(prefix="fstack-parcel-aqa-") as directory:
         work = Path(directory)
         shutil.copyfile(source, work / "test_manifest.py")
         clean = not any(pytest_run(work, reference).values())
@@ -73,7 +71,8 @@ def score(source: Path, reference: str) -> Score:
 
 def replay() -> dict[str, Score]:
     reference = (FIXTURE / "parcels.py").read_text(encoding="utf-8")
-    return {tag: score(FIXTURE / f"{tag}.py", reference) for tag in CANDIDATES}
+    return {name: score(FIXTURE / filename, reference)
+            for name, filename in (("Codex", "test_manifest.py"), ("Контроль", "negative.py"))}
 
 
 def main() -> int:
@@ -83,18 +82,13 @@ def main() -> int:
         print(f"Проверка не выполнена: {exc}", file=sys.stderr)
         return 2
     total = len(MUTATIONS)
-    print("Комплект  Оба   По одному  Дефекты")
-    for tag, result in scores.items():
-        print(f"{tag:>8}  {'OK' if result.clean else 'FAIL':<4}  "
-              f"{'OK' if result.isolated else 'FAIL':<9}  {len(result.caught)}/{total}")
-    reveal = json.loads((FIXTURE / "reveal.json").read_text(encoding="utf-8"))
-    labels = {"focused": "короткая инструкция", "original": "исходный набор", "none": "без инструкции"}
-    for tag, row in reveal.items():
-        print(f"{tag}: {labels[row['guidance']]} ({row['bytes']} Б)")
-    print("Повторная оценка сохранённых тестов; вызовов модели нет.")
-    expected = (total,) * (len(CANDIDATES) - 1) + (0,)
-    return int(any(not row.clean or not row.isolated or len(row.caught) != count
-                   for row, count in zip(scores.values(), expected, strict=True)))
+    for name, result in scores.items():
+        clean = "OK" if result.clean else "FAIL"
+        isolated = "OK" if result.isolated else "FAIL"
+        print(f"{name}: оба {clean}; по одному {isolated}; поймано {len(result.caught)}/{total}")
+    print("Оценка сохранённого файла; модель не вызывается.")
+    return int(any(not row.clean or not row.isolated or len(row.caught) != expected
+                   for row, expected in zip(scores.values(), (total, 0), strict=True)))
 
 
 if __name__ == "__main__":

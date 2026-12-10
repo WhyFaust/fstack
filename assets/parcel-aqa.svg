@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="360" viewBox="0 0 560 360" role="img" aria-labelledby="title description">
+  <title id="title">От запроса до проверенных тестов</title>
+  <desc id="description">Codex получает один запрос и вымышленное приложение, пишет два теста. Независимый прогон запускает их на исправном исходнике и семи версиях с дефектами.</desc>
+  <rect width="560" height="360" rx="18" fill="#faf6ee"/>
+  <g font-family="DejaVu Sans, Arial, sans-serif" fill="#291f23">
+    <text x="24" y="46" font-size="29" font-weight="700">Как проверили работу Codex</text>
+    <path d="M45 99V294" fill="none" stroke="#b9a8a2" stroke-width="2"/>
+    <g fill="#291f23">
+      <circle cx="45" cy="99" r="19"/><circle cx="45" cy="163" r="19"/>
+      <circle cx="45" cy="227" r="19"/><circle cx="45" cy="291" r="19"/>
+    </g>
+    <g text-anchor="middle" fill="#faf6ee" font-size="18" font-weight="700">
+      <text x="45" y="105">1</text><text x="45" y="169">2</text>
+      <text x="45" y="233">3</text><text x="45" y="297">4</text>
+    </g>
+    <g font-size="22" font-weight="700">
+      <text x="78" y="99">Задача: написать два теста</text>
+      <text x="78" y="163">Codex пишет test_manifest.py</text>
+      <text x="78" y="227">Проверка на исправном исходнике</text>
+      <text x="78" y="291">Проверка на семи дефектах</text>
+    </g>
+    <g font-size="18">
+      <text x="78" y="124">Вымышленный журнал посылок.</text>
+      <text x="78" y="188">Код приложения не меняется.</text>
+      <text x="78" y="252">Два теста проходят вместе и отдельно.</text>
+      <text x="78" y="316">Нужный тест падает на каждом дефекте.</text>
+    </g>
+  </g>
+</svg>
