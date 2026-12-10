@@ -33,6 +33,7 @@ struct Snapshot {
     draft: bool,
     pipeline_required: bool,
     pipeline: Pipeline,
+    pipeline_head: Option<String>,
     required_manual_job_id: Option<u64>,
     may_start: bool,
 }
@@ -47,6 +48,13 @@ fn next(snapshot: Snapshot) -> Result<Value> {
         if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Ожидался полный Git SHA".into());
         }
+    }
+    if snapshot
+        .pipeline_head
+        .as_ref()
+        .is_some_and(|sha| sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("Ожидался полный SHA исходной ревизии pipeline".into());
     }
     if snapshot.required_manual_job_id == Some(0) {
         return Err("Некорректный ID обязательной ручной job".into());
@@ -63,6 +71,14 @@ fn next(snapshot: Snapshot) -> Result<Value> {
     }
     if !snapshot.pipeline_required {
         return Ok(json!({"action":"not_required"}));
+    }
+    if !matches!(snapshot.pipeline, Pipeline::Unknown | Pipeline::Absent)
+        && !snapshot
+            .pipeline_head
+            .as_ref()
+            .is_some_and(|head| head.eq_ignore_ascii_case(&snapshot.head))
+    {
+        return Ok(json!({"action":"refresh"}));
     }
     let action = match snapshot.pipeline {
         Pipeline::Unknown => "refresh",
@@ -102,13 +118,32 @@ mod tests {
         let head = "a".repeat(40);
         let mut state = json!({
             "expected_head": head, "head": head, "expected_target":"c".repeat(40), "target":"c".repeat(40), "draft": false,
-            "pipeline_required": true, "pipeline": pipeline, "may_start": true,
+            "pipeline_required": true, "pipeline": pipeline, "pipeline_head":head, "may_start": true,
         });
         state
             .as_object_mut()
             .unwrap()
             .extend(changes.as_object().unwrap().clone());
         next(serde_json::from_value(state).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn stale_or_unproven_pipelines_never_advance_the_current_revision() {
+        for status in ["success", "failed", "running", "manual"] {
+            for pipeline_head in [Value::Null, json!("b".repeat(40))] {
+                assert_eq!(
+                    decision(
+                        status,
+                        json!({"pipeline_head": pipeline_head, "required_manual_job_id": 42})
+                    ),
+                    json!({"action":"refresh"})
+                );
+            }
+        }
+        assert_eq!(
+            decision("success", json!({"pipeline_head": "A".repeat(40)})),
+            json!({"action":"check_requirements"})
+        );
     }
 
     #[test]
