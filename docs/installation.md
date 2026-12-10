@@ -109,6 +109,8 @@ Codex не добавит новый путь, пока имя `fstack` заня
 но не выполняет его.
 Для плана по ID вместо `scope` используй `$fstack:plan`, для чистки комментариев вместо
 `no-comments` — `$fstack:simplify`. Проверка вывода RTK теперь входит в `$fstack:test`.
+Вместо отдельного `unslop` используй `$fstack:write` для текста и
+`$fstack:simplify` для кода.
 
 Если после обновления пропал координатор, проверь `hooks.userPromptSubmit`
 в выводе `doctor --json`. Статус `modified` означает, что Codex ждёт повторного

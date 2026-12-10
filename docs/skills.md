@@ -66,7 +66,6 @@
 | [verify](../skills/verify/SKILL.md) | Сверить доказательства с критериями |
 | [perf](../skills/perf/SKILL.md) | Измерить скорость на одинаковой работе |
 | [playwright-cli](../skills/playwright-cli/SKILL.md) | Пройти сценарий в браузере |
-| [unslop](../skills/unslop/SKILL.md) | Убрать шаблонные решения перед сдачей |
 
 ## Ревью и доставка
 

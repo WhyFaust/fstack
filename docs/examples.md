@@ -43,8 +43,8 @@ python -m pytest -q -m quick --keep-lock
 python -m pytest -q -m quick
 ```
 
-Чтобы найти разницу до запуска тестов, добавь к обеим командам
-`--collect-only` и сравни имена собранных сценариев.
+Чтобы найти разницу до запуска тестов, сохрани вывод сбора и
+[сравни состав одной командой](../skills/python/references/aqa.md#поиск-следующей-правки).
 [Открытие журнала](examples/receipt/receipt_journal.py) · [Проверка двух сеансов](examples/receipt/tests/integration/case_shifts.py)
 
 ## Проверить перенос метода

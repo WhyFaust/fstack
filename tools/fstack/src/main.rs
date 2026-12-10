@@ -1,6 +1,7 @@
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
+mod collection;
 mod coordinator;
 mod gitlab_ci;
 mod installation;
@@ -28,6 +29,7 @@ fn main_result() -> Result<()> {
     }
     let root = package_root(package)?;
     match (command, arguments.len()) {
+        ("compare-collection", 3) => return collection::run(Path::new(&arguments[1]), Path::new(&arguments[2])),
         ("gitlab-ci-action", 1) => return gitlab_ci::run(std::io::stdin().lock()),
         ("hook", _) => return coordinator::run(&arguments[1..], &root),
         ("release", _) => return release::run(&arguments[1..], &root),
@@ -42,7 +44,7 @@ fn main_result() -> Result<()> {
         ("check-new-skill", 2) => package::check_new_skill(&root, arguments[1].to_str().ok_or("Некорректное имя навыка")?)?,
         ("resources", 3) => package::resources(Path::new(&arguments[2]), Path::new(&arguments[1]))?,
         ("metadata", 2) => println!("{}", package::metadata(Path::new(&arguments[1]))?),
-        _ => return Err("Использование: fstack [--package ROOT] doctor [--codex PATH] [--json] | mode-default [always|manual] | hook EVENT | gitlab-ci-action | release | review [JSON] | check-installation | check-description BODY [TEMPLATE] | check-package ROOT | check-new-skill NAME | resources ROOT FOLDER | metadata PATH".into()),
+        _ => return Err("Использование: fstack [--package ROOT] doctor [--codex PATH] [--json] | mode-default [always|manual] | hook EVENT | gitlab-ci-action | compare-collection BEFORE AFTER | release | review [JSON] | check-installation | check-description BODY [TEMPLATE] | check-package ROOT | check-new-skill NAME | resources ROOT FOLDER | metadata PATH".into()),
     }
     Ok(())
 }
