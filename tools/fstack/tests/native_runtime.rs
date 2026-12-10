@@ -438,13 +438,7 @@ fn relocated_native_package_runs_without_python_cargo_or_path_tools() {
     let context = output["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    assert!(context.contains(
-        runtime
-            .root
-            .join("skills/faust-mode/SKILL.md")
-            .to_str()
-            .unwrap()
-    ));
+    assert!(context.contains(runtime.root.join("skills/faust-mode").to_str().unwrap()));
     assert!(context.contains("# Faust Mode"));
     assert!(!context.contains(runtime.root.join("docs/skills.md").to_str().unwrap()));
     assert!(!runtime.codex_home.join("fstack/memory").exists());
@@ -566,7 +560,7 @@ fn prompt_hook_reports_cold_runtime_and_accepts_activation_after_installation() 
         assert!(unavailable.get("hookSpecificOutput").is_none());
     }
     fs::write(&id_file, original_id).unwrap();
-    let skill = runtime.root.join("skills/faust-mode/SKILL.md");
+    let skill = runtime.root.join("skills/faust-mode");
     let catalog = runtime.root.join("docs/skills.md");
     let description = "Сигнал из перемещённой копии";
     let original = fs::read_to_string(&catalog).unwrap();
@@ -580,7 +574,8 @@ fn prompt_hook_reports_cold_runtime_and_accepts_activation_after_installation() 
         let context = result["hookSpecificOutput"]["additionalContext"]
             .as_str()
             .unwrap();
-        assert!(context.contains(skill.to_str().unwrap()));
+        assert!(context.contains(&format!("База ссылок: {}.", skill.display())));
+        assert!(!context.contains(skill.join("SKILL.md").to_str().unwrap()));
         assert!(context.contains("# Faust Mode"));
         assert!(!context.contains(catalog.to_str().unwrap()));
         assert!(!context.contains(description));

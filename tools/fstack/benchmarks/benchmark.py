@@ -76,7 +76,12 @@ def expect_context(value: object, root: PurePath, *, active: bool) -> Observatio
     if active:
         if not context.startswith(ACTIVE) or INACTIVE in context:
             raise ValueError("Хук не подтвердил постоянное включение координатора")
-        paths = ["skills/faust-mode/SKILL.md"]
+        if "База ссылок:" in context:
+            paths = ["skills/faust-mode"]
+            if str(root / "skills/faust-mode/SKILL.md") in context:
+                raise ValueError("Хук просит открыть уже переданный файл")
+        else:
+            paths = ["skills/faust-mode/SKILL.md"]
         if "# Faust Mode" not in context:
             paths += ["skills/route/SKILL.md", "docs/skills.md"]
         for relative in paths:

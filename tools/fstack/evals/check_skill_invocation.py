@@ -243,7 +243,10 @@ def check_hook_context(texts: list[str], root: Path, signals: dict[str, str], *,
         raise RuntimeError(f"Контекст координатора: ожидался активный={active}, получен {detected}")
     if active:
         path = root / "skills/faust-mode/SKILL.md"
-        if str(path) not in context:
+        if "База ссылок:" in context:
+            if f"База ссылок: {path.parent}." not in context or str(path) in context:
+                raise RuntimeError("Хук должен указать базу ссылок без пути к уже переданной инструкции")
+        elif str(path) not in context:
             raise RuntimeError("Активный хук не указал файл координатора")
         if "# Faust Mode" in context or not startup_only:
             body = path.read_text(encoding="utf-8").split("\n---\n", 1)[1].strip()

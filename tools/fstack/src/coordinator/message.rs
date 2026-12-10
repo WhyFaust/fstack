@@ -40,7 +40,8 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
         Activation::Profile => "В этом чате включён faust-mode на этот запрос по настройке профиля.",
         _ => "В этом чате включён faust-mode до команды /faust-mode-off.",
     };
-    let path = package.join("skills/faust-mode/SKILL.md");
+    let directory = package.join("skills/faust-mode");
+    let path = directory.join("SKILL.md");
     let source = io::read_limit(&path, 4_096).ok().flatten();
     let body = source
         .as_deref()
@@ -52,9 +53,9 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
         return INACTIVE.into();
     };
     let mut text = format!(
-        "{status} Инструкция действует только для текущего запроса. \
-         Ссылки ниже относительно {}.\n\n{body}",
-        path.display()
+        "{status} Применяй инструкцию ниже на этом ходе, не читай её повторно. \
+         База ссылок: {}.\n\n{body}",
+        directory.display()
     );
     if plan {
         text.push_str("\n\nКлиент в нативном Plan Mode. Подготовь план в формате клиента.");

@@ -214,10 +214,13 @@ class BenchmarkTests(unittest.TestCase):
         value = response["hookSpecificOutput"]
         value["additionalContext"] = "\n".join((
             value["additionalContext"].splitlines()[0],
-            str(root / "skills/faust-mode/SKILL.md"),
+            f"База ссылок: {root / 'skills/faust-mode'}.",
             "# Faust Mode",
         ))
         self.assertGreater(expect_context(response, root, active=True)["context_bytes"], 0)
+        value["additionalContext"] += f"\n{root / 'skills/faust-mode/SKILL.md'}"
+        with self.assertRaises(ValueError):
+            expect_context(response, root, active=True)
 
     def test_fast_wrong_or_partial_context_is_rejected(self):
         root = Path("package").resolve()

@@ -144,7 +144,11 @@ fn activation_and_restore_deliver_one_short_policy_without_the_catalog() {
         let source = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
         let (_, body) = source.split_once("\n---\n").unwrap();
         assert_eq!(context.matches(body.trim()).count(), 1);
-        assert!(context.contains(&path.display().to_string()));
+        assert!(context.contains(&format!(
+            "База ссылок: {}.",
+            path.parent().unwrap().display()
+        )));
+        assert!(!context.contains(&path.display().to_string()));
         assert!(!context.contains(&package().join("docs/skills.md").display().to_string()));
         assert!(!context.contains("pr-description.md"));
         assert!(!context.contains("model-check —"));
