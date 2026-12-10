@@ -557,7 +557,7 @@ def main():
     init = commands.add_parser("plan")
     init.add_argument("--output", type=Path, required=True)
     init.add_argument("--hypothesis", required=True)
-    init.add_argument("--baseline", required=True)
+    init.add_argument("--baseline", required=True, help="Git ref или none для чистого Codex")
     init.add_argument("--candidate", required=True)
     init.add_argument("--alternative")
     init.add_argument("--case", action="append")
@@ -605,7 +605,7 @@ def main():
                 "repetitions": args.repetitions, "seed": args.seed, "timeout_seconds": args.timeout_seconds,
                 "cases": args.case or [c["id"] for c in corpus.cases(args.bank)],
                 "harness_sha256": fingerprint(), "bank_sha256": corpus.digest(read(args.bank)),
-                "variants": [{"id": "baseline", "ref": corpus.resolve(args.repo, args.baseline)},
+                "variants": [{"id": "baseline", "ref": None if args.baseline == "none" else corpus.resolve(args.repo, args.baseline)},
                              {"id": "candidate", "ref": corpus.resolve(args.repo, args.candidate)}]}
         if args.alternative:
             data["variants"].append({"id": "alternative", "ref": None if args.alternative == "none" else corpus.resolve(args.repo, args.alternative)})

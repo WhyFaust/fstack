@@ -119,15 +119,17 @@ python tools/fstack/evals/evaluate.py --bank tools/fstack/evals/fixtures/python_
 
 ```bash
 python tools/fstack/evals/evaluate.py doctor --codex /path/codex --auth-home /path/auth-profile --output /path/doctor.json
-python tools/fstack/evals/evaluate.py --bank /path/bank.json plan --output /path/experiment/plan.json --hypothesis "Короче без потери качества" --baseline origin/main --candidate HEAD --alternative none --model MODEL --effort medium --repetitions 3
+python tools/fstack/evals/evaluate.py --bank /path/bank.json plan --output /path/experiment/plan.json --hypothesis "Короче без потери качества" --baseline none --candidate HEAD --efficiency-metric tokens --min-efficiency-percent 50 --model MODEL --effort medium --repetitions 3
 python tools/fstack/evals/evaluate.py --bank /path/bank.json calibrate --case CASE_ID --plan /path/experiment/plan.json --codex /path/codex --auth-home /path/auth-profile --model JUDGE_MODEL --effort high --max-attempts 3
 python tools/fstack/evals/evaluate.py --bank /path/bank.json run --plan /path/experiment/plan.json --codex /path/codex --auth-home /path/auth-profile --max-attempts 4
 python tools/fstack/evals/evaluate.py --bank /path/bank.json judge --plan /path/experiment/plan.json --codex /path/codex --auth-home /path/auth-profile --model JUDGE_MODEL --effort high --max-attempts 4
 python tools/fstack/evals/evaluate.py --bank /path/bank.json report --plan /path/experiment/plan.json
 ```
 
-`doctor` не зовёт модель без `--probe-model`. `--alternative none` даёт
-сравнение без fstack; `--artifacts-only` оценивает только файлы. Сначала
+`doctor` не зовёт модель без `--probe-model`. `--baseline none` ставит чистый Codex первым: в отчёте положительная экономия
+означает, что кандидат потратил меньше. Вариант fstack в этом раннере читает
+файлы навыков без установки, runtime и хуков, поэтому результат не заменяет
+замер установленного плагина. `--artifacts-only` оценивает только файлы. Сначала
 откалибруй судью на дефекте, исправлении, обратном порядке и ничьей.
 Три попытки калибровки выделяй сразу. `run` продолжает неначатые попытки;
 для повтора ошибки проверяй среду и создай новый план. Срок и денежный бюджет
@@ -142,6 +144,6 @@ python tools/fstack/evals/evaluate.py --bank /path/bank.json report --plan /path
 на двух случаях (один отложенный), без проигрышей и нарушения контракта.
 Для экономии задай до запуска `--efficiency-metric seconds` или `tokens`
 и `--min-efficiency-percent`. Для цели «вдвое меньше токенов» задай `tokens` и `50`,
-сравнение с чистым Codex — `--alternative none`. Повторный перерасход на любой
+сравнение с чистым Codex — `--baseline none`. Повторный перерасход на любой
 задаче, в том числе контрольной, не даёт зачесть выигрыш на других. Неизвестный
 расход не даёт вывода об экономии.
