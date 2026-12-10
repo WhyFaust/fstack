@@ -1,4 +1,5 @@
 use super::*;
+use message::{INACTIVE, WORKER};
 use std::fs;
 
 fn package() -> &'static Path {
@@ -37,7 +38,14 @@ impl Fixture {
             .as_object_mut()
             .unwrap()
             .extend(fields.as_object().unwrap().clone());
-        hook(&self.state, package(), event, &payload, &self.repo).unwrap()
+        hook(
+            &self.state,
+            package(),
+            Event::parse(event).unwrap(),
+            &payload,
+            &self.repo,
+        )
+        .unwrap()
     }
 
     fn context(&self, event: &str, fields: Value) -> String {
@@ -359,7 +367,7 @@ fn failed_state_update_preserves_the_last_completed_choice() {
     let key = io::digest(&[&io::normalized(&f.state.directory), "session"]);
     let lock = io::lock_key(&format!("mode-{}", &key[..2]), Some(&f.repo)).unwrap();
     let input = json!({"hook_event_name":"UserPromptSubmit","session_id":"session","turn_id":"turn","cwd":f.repo,"prompt":"/faust-mode-off"});
-    assert!(hook(&f.state, package(), "UserPromptSubmit", &input, &f.repo).is_err());
+    assert!(hook(&f.state, package(), Event::Prompt, &input, &f.repo).is_err());
     assert_eq!(fs::read(&marker).unwrap(), previous);
     assert!(f.submit("Продолжи").contains("включён faust-mode"));
     drop(lock);
@@ -378,7 +386,7 @@ fn plan_and_workspace_containing_profile_keep_coordination_without_other_state()
     assert!(context.contains("нативном Plan Mode"));
     let inside = State::new(f.repo.join("profile")).unwrap();
     let input = json!({"hook_event_name":"UserPromptSubmit","session_id":"inside","turn_id":"turn","cwd":f.repo,"prompt":"/faust-mode task"});
-    let output = hook(&inside, package(), "UserPromptSubmit", &input, &f.repo).unwrap();
+    let output = hook(&inside, package(), Event::Prompt, &input, &f.repo).unwrap();
     assert!(output["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap()

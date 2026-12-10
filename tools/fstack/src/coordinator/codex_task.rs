@@ -1,4 +1,4 @@
-use super::{io, matches, read_json};
+use super::{io, read_json};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -73,7 +73,19 @@ impl Transcript {
 
 fn turn_id(id: &Value) -> bool {
     id.as_str()
-        .is_some_and(|id| matches(r"\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z", id))
+        .is_some_and(|id| id_shape(id, b"hhhhhhhh-hhhh-hhhh-hhhh-hhhhhhhhhhhh"))
+}
+
+fn id_shape(value: &str, shape: &[u8]) -> bool {
+    value.len() == shape.len()
+        && value
+            .bytes()
+            .zip(shape)
+            .all(|(byte, expected)| match expected {
+                b'd' => byte.is_ascii_digit(),
+                b'h' => byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'),
+                _ => byte == *expected,
+            })
 }
 
 fn session_file(state: &Path, transcript: &Path, session: &str) -> Option<()> {
@@ -91,10 +103,7 @@ fn session_file(state: &Path, transcript: &Path, session: &str) -> Option<()> {
         .strip_prefix("rollout-")?
         .strip_suffix(".jsonl")?
         .strip_suffix(session)?;
-    if !matches(
-        r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-\z",
-        time,
-    ) {
+    if !id_shape(time, b"dddd-dd-ddTdd-dd-dd-") {
         return None;
     }
     let days = [(&time[0..4], 3), (&time[5..7], 2), (&time[8..10], 1)];
@@ -273,12 +282,9 @@ pub(super) fn current(
         && payload["prompt"]
             .as_str()
             .and_then(|prompt| prompt.lines().next())
-            .is_some_and(|line| {
-                matches(
-                    r#"\A\[T3 Code: the agent in T3 thread "[^"\r\n]+" sent this message, not the user\.\]\z"#,
-                    line,
-                )
-            });
+            .and_then(|line| line.strip_prefix("[T3 Code: the agent in T3 thread \""))
+            .and_then(|line| line.strip_suffix("\" sent this message, not the user.]"))
+            .is_some_and(|thread| !thread.is_empty() && !thread.contains(['"', '\r', '\n']));
     turn.root &= !t3_delivery;
     turn.delegated = t3_delivery
         || (turn.delegated

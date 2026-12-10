@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="254" viewBox="0 0 680 254" role="img" aria-labelledby="title description" font-family="DejaVu Sans, Arial, sans-serif">
+  <title id="title">Два способа работать с fstack</title>
+  <desc id="description">Явный вызов открывает выбранный навык. Координатор выбирает методы по этапам, проверяет результат и возвращает доказательства.</desc>
+  <rect x="1" y="1" width="678" height="252" rx="19" fill="#121A2C" stroke="#304261" stroke-width="2"/>
+  <text x="24" y="37" fill="#C5D8FF" font-size="16" font-weight="700">ОТ ЗАПРОСА К РЕЗУЛЬТАТУ</text>
+  <g fill="#1D2D48" stroke="#3B547B">
+    <rect x="24" y="58" width="196" height="68" rx="11"/>
+    <rect x="242" y="58" width="196" height="68" rx="11"/>
+    <rect x="460" y="58" width="196" height="68" rx="11"/>
+  </g>
+  <g fill="#213D39" stroke="#568579">
+    <rect x="24" y="147" width="196" height="68" rx="11"/>
+    <rect x="242" y="147" width="196" height="68" rx="11"/>
+    <rect x="460" y="147" width="196" height="68" rx="11"/>
+  </g>
+  <g fill="#F3F7FF" font-size="17" font-weight="700">
+    <text x="37" y="85">$fstack:debug</text>
+    <text x="255" y="85">Один навык</text>
+    <text x="473" y="85">Причина сбоя</text>
+    <text x="37" y="174">/faust-mode</text>
+    <text x="255" y="174">Методы по шагам</text>
+    <text x="473" y="174">Итог с проверкой</text>
+  </g>
+  <g fill="#D1DEEF" font-size="14">
+    <text x="37" y="108">Для одной задачи</text>
+    <text x="255" y="108">Из каталога fstack</text>
+    <text x="473" y="108">И способ её проверить</text>
+    <text x="37" y="197">Для нескольких этапов</text>
+    <text x="255" y="197">Только нужные навыки</text>
+    <text x="473" y="197">И доказательства</text>
+  </g>
+  <path d="M225 92h12m-5-5 5 5-5 5M443 92h12m-5-5 5 5-5 5M225 181h12m-5-5 5 5-5 5M443 181h12m-5-5 5 5-5 5" fill="none" stroke="#A8BBD9" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="24" y="239" font-size="14" fill="#B5C9E8">Границы задаёт пользователь. Правила проекта остаются в AGENTS.md.</text>
+</svg>
