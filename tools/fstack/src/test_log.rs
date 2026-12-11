@@ -48,7 +48,41 @@ fn preview(file: &mut File, bytes: u64) -> std::io::Result<String> {
         start += 1;
     }
     text.drain(..start);
+    if text.lines().any(|line| {
+        line.starts_with("===")
+            && line.ends_with("===")
+            && line.trim_matches('=').trim() == "short test summary info"
+    }) {
+        return Ok(pytest_summary(&text));
+    }
     Ok(text)
+}
+
+fn pytest_summary(text: &str) -> String {
+    let mut progress = true;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let heading = if line.starts_with("===") && line.ends_with("===") {
+            progress = false;
+            line.trim_matches('=').trim()
+        } else if line.starts_with("___") && line.ends_with("___") {
+            line.trim_matches('_').trim()
+        } else {
+            line
+        };
+        // Оставляем ошибки и захваченный вывод тестов, даже если они похожи на прогресс.
+        if progress
+            && line.contains(".py::")
+            && line.ends_with("%]")
+            && line
+                .rsplit_once('[')
+                .is_some_and(|(left, _)| left.trim_end().ends_with(" PASSED"))
+        {
+            continue;
+        }
+        lines.push(heading);
+    }
+    lines.join("\n")
 }
 
 pub fn run(args: &[OsString]) -> Result<i32> {
@@ -92,6 +126,47 @@ pub fn run(args: &[OsString]) -> Result<i32> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn pytest_preview_keeps_the_diagnostic_and_full_log() {
+        let mut file = tempfile::tempfile().unwrap();
+        let data = concat!(
+            "test_flow.py::test_one PASSED           [ 50%]\n",
+            "================= ERRORS =================\n",
+            "________ ERROR at setup of test_two _______\n",
+            "E   RuntimeError: station failed\n",
+            "test_flow.py::captured PASSED            [100%]\n",
+            "test_flow.py:4: RuntimeError\n",
+            "========= short test summary info ========\n",
+            "ERROR test_flow.py::test_two - RuntimeError: station failed\n",
+            "1 passed, 1 error in 0.01s\n",
+        );
+        file.write_all(data.as_bytes()).unwrap();
+        let shown = preview(&mut file, data.len() as u64).unwrap();
+        assert!(shown.len() < data.len() - 100);
+        for wanted in [
+            "ERROR at setup of test_two",
+            "E   RuntimeError: station failed",
+            "test_flow.py::captured PASSED",
+            "test_flow.py:4: RuntimeError",
+            "ERROR test_flow.py::test_two",
+            "1 passed, 1 error in 0.01s",
+        ] {
+            assert!(shown.contains(wanted));
+        }
+        file.rewind().unwrap();
+        let mut raw = String::new();
+        file.read_to_string(&mut raw).unwrap();
+        assert_eq!(raw, data);
+    }
+
+    #[test]
+    fn generic_output_is_not_interpreted_as_pytest_progress() {
+        let mut file = tempfile::tempfile().unwrap();
+        let data = "a.py::job PASSED  [100%]\nlog: === short test summary info ===\n===== delivery failed =====\n";
+        file.write_all(data.as_bytes()).unwrap();
+        assert_eq!(preview(&mut file, data.len() as u64).unwrap(), data);
+    }
 
     #[test]
     fn preview_bounds_input_and_leaves_log_intact() {

@@ -69,7 +69,7 @@ def toml_string(value: str | Path) -> str:
 
 
 def profile(home: Path, workspace: Path, readonly: list[Path] = (), executable: str | None = None,
-            editable: bool = True, *, hooks: bool = False, project_docs: bool = False) -> None:
+            editable: bool = True, *, hooks: bool = False, project_docs: bool = False, agents: bool = True) -> None:
     home.mkdir(parents=True, exist_ok=False)
     scratch = workspace.with_name(workspace.name + "-scratch")
     scratch.mkdir(exist_ok=True)
@@ -91,8 +91,8 @@ cli_auth_credentials_store = "file"
 apps = false
 hooks = {str(hooks).lower()}
 memory_tool = false
-multi_agent = true
-multi_agent_v2 = true
+multi_agent = {str(agents).lower()}
+multi_agent_v2 = {str(agents).lower()}
 
 [shell_environment_policy]
 inherit = "core"
@@ -380,7 +380,7 @@ def run(executable: str, home: Path, workspace: Path, prompt: str, instructions:
     ))))
     result = {"status": "environment_error", "requested_model": model, "requested_effort": effort,
               "usage": {}, "reroutes": [], "items": [], "errors": [], "final": ""}
-    server = Server(executable, home, workspace, trace_root=trace_root)
+    server = Server(executable, home, workspace, isolated_user=capture_routing, trace_root=trace_root)
     thread_id = turn_id = None
     try:
         result["client"] = server.initialize(deadline)

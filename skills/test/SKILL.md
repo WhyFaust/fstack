@@ -3,7 +3,7 @@ name: test
 description: "Выполняет новый прогон указанной ревизии и сообщает, что произошло."
 disable-model-invocation: true
 metadata:
-  version: "2.5.0"
+  version: "2.5.1"
 ---
 
 # Выполнить новый прогон
