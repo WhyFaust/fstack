@@ -51,6 +51,7 @@ def agent_settings(thread: dict) -> dict:
 def environment(home: Path, *, isolated_user: bool = False) -> dict[str, str]:
     # Не передавать исполняемому решению ключи сервисов из окружения разработчика.
     keep = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+            "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432",
             "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "LANG", "LC_ALL"}
     env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     env.update(CODEX_HOME=str(home), PYTHONIOENCODING="utf-8", NO_COLOR="1")

@@ -19,6 +19,21 @@ import verdicts
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_isolated_launcher_keeps_windows_architecture_without_inheriting_secrets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "profile"
+            for architecture in (
+                {"PROCESSOR_ARCHITECTURE": "AMD64"},
+                {"PROCESSOR_ARCHITECTURE": "x86", "PROCESSOR_ARCHITEW6432": "AMD64"},
+                {"PROCESSOR_ARCHITECTURE": "ARM64"},
+                {},
+            ):
+                parent = {**architecture, "PROCESSOR_IDENTIFIER": "private", "OPENAI_API_KEY": "fixture"}
+                with self.subTest(architecture=architecture), patch.dict(app_server.os.environ, parent, clear=True):
+                    env = app_server.environment(home, isolated_user=True)
+                    self.assertEqual({key: env[key] for key in parent if key in env}, architecture)
+                    self.assertEqual(env["CODEX_HOME"], str(home))
+
     def test_inline_coordinator_uses_directory_identity_not_catalog_spelling(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
