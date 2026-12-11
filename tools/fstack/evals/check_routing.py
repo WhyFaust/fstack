@@ -16,7 +16,6 @@ from check_skill_invocation import PROJECT_CODES, PROJECT_QUESTION, prepare_proj
 from corpus import snapshot
 from evaluate import isolation, temporary_area, write
 from routing_report import freeze_package, manifest, verified_reports
-from skill_cases import SCENARIOS, skill_cases
 
 
 SNAPSHOTS = {
@@ -569,9 +568,7 @@ def main():
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--timeout", type=int, default=180)
-    selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--case", choices=CASES, action="append")
-    selection.add_argument("--skill", choices=sorted(SCENARIOS), help="три решения для одного навыка")
+    parser.add_argument("--case", choices=CASES, action="append")
     parser.add_argument("--repo", type=Path, default=corpus.ROOT)
     parser.add_argument("--binary-sha256", help="SHA-256 из доверенной сборки этой ревизии")
     mode = parser.add_mutually_exclusive_group()
@@ -585,12 +582,10 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.verify_report:
-        if args.case or args.skill or args.without_hooks or args.output or args.repetitions < 3:
+        if args.case or args.without_hooks or args.output or args.repetitions < 3:
             parser.error("проверка выпуска требует полного плана с хуками и минимум тремя повторами")
     elif not args.output:
         parser.error("укажите --output")
-    if args.skill and (args.fixtures or args.compare):
-        parser.error("--skill задаёт отдельный модельный прогон")
     if args.compare:
         baseline, candidate = [json.loads(path.read_text(encoding="utf-8")) for path in args.compare]
         comparison = compare_reports(baseline, candidate)
@@ -611,7 +606,7 @@ def main():
     if (not re.fullmatch(r"[0-9a-f]{40}", args.revision) or not re.fullmatch(r"[0-9a-f]{64}", args.binary_sha256)
             or args.repetitions < 1 or args.timeout < 1):
         parser.error("укажите полный SHA, SHA-256 сборки, положительные число повторов и таймаут")
-    cases = skill_cases(args.skill) if args.skill else {name: CASES[name] for name in args.case or CASES}
+    cases = {name: CASES[name] for name in args.case or CASES}
     with tempfile.TemporaryDirectory(prefix="fstack-package-") as directory:
         frozen = Path(directory) / "package"
         digest = freeze_package(args.package, args.repo, args.revision, args.binary_sha256, frozen)

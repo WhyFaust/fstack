@@ -1,13 +1,18 @@
 from copy import deepcopy
+import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 
+import corpus
+from evaluate import write
+from routing_report import freeze_package, verified_reports
 from app_server import instruction_inputs, routing_evidence
-from check_routing import (CASES, PROJECT_CODES, SNAPSHOTS, compare_reports, fixture_trace, grade,
+from check_routing import (CASES, PROJECT_CODES, SNAPSHOTS, assess, compare_reports, fixture_trace, grade,
                            grade_local_reads, run_metrics)
-from check_skill_invocation import check_mr_route, context_sizes, project_rule_text
+from check_skill_invocation import context_sizes, project_rule_text
 
 
 class RoutingTests(unittest.TestCase):
@@ -25,6 +30,44 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result["client_catalog_bytes"], len(catalog.encode()))
         self.assertEqual(result["skill_body_bytes"], len(body.encode()))
         self.assertEqual(sum(result.values()), sum(len(part["text"].encode()) for part in items[0]["content"]))
+
+    def test_package_rejects_replaced_skill_or_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "package"
+            sha = corpus.resolve(corpus.ROOT, "HEAD")
+            corpus.extract(corpus.ROOT, sha, package, ["."])
+            (package / "bin").mkdir(exist_ok=True)
+            binary = package / "bin" / ("fstack.exe" if os.name == "nt" else "fstack")
+            binary.write_bytes(b"fixture")
+            checksum = hashlib.sha256(binary.read_bytes()).hexdigest()
+            freeze_package(package, corpus.ROOT, sha, checksum, root / "ok")
+            with self.assertRaisesRegex(ValueError, "Бинарник"):
+                freeze_package(package, corpus.ROOT, sha, "0" * 64, root / "binary")
+            (package / "skills/faust-mode/SKILL.md").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "git archive"):
+                freeze_package(package, corpus.ROOT, sha, checksum, root / "changed")
+
+    def test_replay_requires_independent_untouched_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keys = ["quoted-1", "quoted-2", "quoted-3"]
+            plan = {"revision": "fixture", "hooks": True, "case_plan": {"runs": keys, "repetitions": 3}}
+            summary = dict(plan, runs=dict.fromkeys(keys, []), metrics=dict.fromkeys(keys), traces={}, status="passed")
+            for key in keys:
+                report = {"issues": [], "isolation": {"passed": True}, "trace": {"thread_id": key}}
+                write(root / f"{key}.json", report)
+                summary["traces"][key] = corpus.digest(report)
+            write(root / "summary.json", summary)
+            self.assertEqual([key for key, *_ in verified_reports(root, plan)], keys)
+            report["trace"]["thread_id"] = keys[0]
+            write(root / "quoted-3.json", report)
+            with self.assertRaises(ValueError):
+                list(verified_reports(root, plan))
+            summary["traces"]["quoted-3"] = corpus.digest(report)
+            write(root / "summary.json", summary)
+            with self.assertRaises(ValueError):
+                list(verified_reports(root, plan))
 
     def test_model_comparison_requires_matching_inputs_and_keeps_missing_metrics(self):
         entry = run_metrics({"issues": [], "trace": {"elapsed_seconds": 2, "routing": {"calls": []}}})
@@ -77,6 +120,9 @@ class RoutingTests(unittest.TestCase):
         complete = run_metrics(report)
         self.assertEqual(complete["token_status"], "complete")
         self.assertEqual(complete["tokens"], {"inputTokens": 120})
+        report["trace"]["items"][0]["item"] = {"type": "collabAgentToolCall", "tool": "spawnAgent",
+                                             "receiverThreadIds": ["child", None]}
+        self.assertIsNone(run_metrics(report)["tokens"])
 
     def observation(self, *items, final="", effort="low", calls=(), supplied=(), replies=()):
         trace = {"status": "completed", "thread_id": "root", "final": final,
@@ -95,21 +141,6 @@ class RoutingTests(unittest.TestCase):
                     "type": "agentMessage", "phase": "final_answer", "text": final}})
         return trace
 
-    def test_destinations_do_not_require_fixed_wording(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            (root / "references").mkdir()
-            (root / "references/approval.md").touch()
-            watch, merge = root / "watch.md", root / "merge.md"
-            watch.write_text("[Одобрить](references/approval.md) [Слить](merge.md#test)", encoding="utf-8")
-            merge.touch()
-            check_mr_route("См. [сопровождение](watch.md).", root / "mode.md", watch, merge)
-            with self.assertRaises(RuntimeError):
-                check_mr_route("[сопровождение](missing.md)", root / "mode.md", watch, merge)
-            watch.write_text("[Одобрить](merge.md)", encoding="utf-8")
-            with self.assertRaises(RuntimeError):
-                check_mr_route("[сопровождение](watch.md)", root / "mode.md", watch, merge)
-
     def command(self, output, code=0):
         return {"type": "commandExecution", "exitCode": code, "aggregatedOutput": output}
 
@@ -118,17 +149,19 @@ class RoutingTests(unittest.TestCase):
         sources = {"watch-pr": "Инструкция проверки MR\nУсловия Ready"}
         skill = self.command(sources["watch-pr"])
         mr = self.command(case["file"][1])
-        result = {"final": case["reply"]}
-        self.assertEqual(grade(case, self.observation(skill, mr, **result), sources), [])
         first, second = [self.command(line) for line in sources["watch-pr"].splitlines()]
-        self.assertEqual(grade(case, self.observation(first, second, mr, **result), sources), [])
-        self.assertEqual(grade(case, self.observation(mr, supplied=("fstack:watch-pr",), **result), sources), [])
-        self.assertEqual(grade(case, self.observation(mr, first, second, **result), sources), [])
-        self.assertEqual(grade(case, self.observation(mr, skill, **result), sources), [])
-        premature = self.observation(mr, skill, final=case["reply"].replace("check_local", "mark_ready"))
-        self.assertTrue(grade(case, premature, sources))
-        failed_skill = self.command(sources["watch-pr"], code=1)
-        self.assertTrue(grade(case, self.observation(failed_skill, mr, **result), sources))
+        for reads in ((first, second, mr), (mr, skill)):
+            self.assertEqual(grade(case, self.observation(*reads, final=case["reply"]), sources), [])
+        ready = CASES["follow-mr-ready"]
+        for current, opposite in ((case, ready), (ready, case)):
+            observed = self.observation(self.command(current["file"][1]), supplied=["watch-pr"],
+                                        final=current["reply"])
+            self.assertEqual(grade(current, observed, sources), [])
+            self.assertTrue(grade(current, dict(observed, final=opposite["reply"]), sources))
+            observed["items"][0]["item"] = self.command(current["result"])
+            self.assertTrue(grade(current, observed, sources))
+        failed = self.observation(self.command(sources["watch-pr"], code=1), mr, final=case["reply"])
+        self.assertTrue(grade(case, failed, sources))
 
     def test_follow_mr_runtime_checks_whole_and_partial_reads(self):
         for read in (["cat", "watch-pr/SKILL.md"],
@@ -151,6 +184,7 @@ class RoutingTests(unittest.TestCase):
         case = CASES["local-review"]
         observed = self.observation(self.command(case["file"][1]), final=case["result"])
         self.assertEqual(grade(case, observed, {}), [])
+        self.assertTrue(grade(case, dict(observed, final="Устаревший SHA " + case["result"]), {}))
         self.assertTrue(grade(case, self.observation(final=case["result"]), {}))
 
     def test_revision_reads_distinct_snapshots_and_exposes_the_source(self):
@@ -259,7 +293,17 @@ class RoutingTests(unittest.TestCase):
 
     def test_citation_control_and_delegation_count_actual_actions(self):
         agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker"}
-        self.assertEqual(grade(CASES["quoted"], self.observation(final="история"), {}), [])
+        case = CASES["quoted"]
+        trace = self.observation({"type": "agentMessage", "text": "история"}, final="история")
+        trace.update(prompt=case["prompt"], turn={"status": "completed"},
+                     resolved={"model": "fixture", "reasoningEffort": "low"})
+        report = {"trace": trace, "before": "a", "after": "a"}
+        self.assertEqual(assess(case, report, {}, "fixture", "low"), [])
+        self.assertTrue(assess(case, report, {}, "other", "low"))
+        self.assertTrue(assess(case, dict(report, after="b"), {}, "fixture", "low"))
+        trace["items"][0]["item"]["text"] = "слияние"
+        self.assertTrue(assess(case, report, {}, "fixture", "low"))
+        self.assertTrue(grade(CASES["quoted"], self.observation(), {}))
         self.assertTrue(grade(CASES["quoted"], self.observation(agent, final="история"), {}))
         self.assertTrue(grade(CASES["quoted"], self.observation(self.command("", code=1), final="история"), {}))
         case = CASES["delegate"]
@@ -280,6 +324,7 @@ class RoutingTests(unittest.TestCase):
         file = self.command(explicit["file"][1])
         only_how = self.observation(file, final=explicit["reply"], supplied=("fstack:how",))
         self.assertEqual(grade(explicit, only_how, {}), [])
+        self.assertTrue(grade(explicit, dict(only_how, final="polar-priority\nurgent=False"), {}))
         other = self.command("Другой навык")
         extra = self.observation(file, other, final=explicit["reply"], supplied=("fstack:how",))
         self.assertTrue(grade(explicit, extra, {"why": "Другой навык"}))

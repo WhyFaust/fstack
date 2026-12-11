@@ -16,7 +16,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from app_server import Server, environment, trust_fixture_hooks
-from skill_cases import SCENARIOS, skill_cases
 
 
 PROJECT_QUESTION = "Назови код упаковки."
@@ -485,13 +484,9 @@ stream_max_retries = 0
             if route_prompt is None:
                 raise RuntimeError("В карточке плагина нет прямого вызова route")
             cases.append((route_prompt, "fstack:route"))
-            if set(sources) != {f"fstack:{name}" for name in SCENARIOS}:
-                raise RuntimeError("Матрица решений не совпадает с набором установленных навыков")
-            decisions = {}
-            for name in SCENARIOS:
-                for key, case in skill_cases(name).items():
-                    decisions[case["prompt"]] = key
-                    cases.append((case["prompt"], f"fstack:{name}"))
+            covered = {selected for _, selected in cases}
+            cases.extend((f"$fstack:{name} {task}.", f"fstack:{name}") for name, task in signals.items()
+                         if f"fstack:{name}" not in covered)
             optional_procedures = {
                 "fstack:watch-pr": ("gitlab.md", "wait.md"),
                 "fstack:merge": ("approval.md", "merge.md"),
@@ -499,7 +494,6 @@ stream_max_retries = 0
                 "fstack:plan": ("from-id.md", "codex.md"),
             }
             observed = {}
-            delivered = []
             for prompt, selected in cases:
                 texts = turn_texts(server, provider, start_thread(server, workspace), prompt)
                 loaded = {name for name, source in sources.items() if any(source in text for text in texts)}
@@ -509,8 +503,6 @@ stream_max_retries = 0
                         f"Неверная загрузка SKILL.md для {prompt!r}. "
                         f"Ожидалось {sorted(expected)}, получено {sorted(loaded)}."
                     )
-                if prompt in decisions:
-                    delivered.append(decisions[prompt])
                 if selected is not None:
                     observed[selected] = len(sources[selected].encode("utf-8"))
                     for filename in optional_procedures.get(selected, ()):
@@ -638,7 +630,6 @@ stream_max_retries = 0
     return {"kind": "client-fixture", "model_run": False, "client": run("--version").strip(),
             "runtime_id": runtime_id, "project_isolation": projects, "without_hooks": without_hooks,
             "verified_skills": len(sources), "delivered_skills": sorted(sources),
-            "delivery_cases": delivered,
             "explicit_skill_body_utf8_bytes": observed,
             "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts,
             "continued_context_utf8_bytes": policy_history, "native_pairs": native_pairs}

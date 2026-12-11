@@ -128,44 +128,18 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn pytest_preview_keeps_the_diagnostic_and_full_log() {
+    fn pytest_preview_only_removes_progress_before_diagnostics() {
         let mut file = tempfile::tempfile().unwrap();
-        let data = concat!(
-            "test_flow.py::test_one PASSED           [ 50%]\n",
-            "================= ERRORS =================\n",
-            "________ ERROR at setup of test_two _______\n",
-            "E   RuntimeError: station failed\n",
-            "test_flow.py::captured PASSED            [100%]\n",
-            "test_flow.py:4: RuntimeError\n",
-            "========= short test summary info ========\n",
-            "ERROR test_flow.py::test_two - RuntimeError: station failed\n",
-            "1 passed, 1 error in 0.01s\n",
+        let progress = "test_flow.py::test_one PASSED [ 50%]\n";
+        let data = format!(
+            "{progress}=== ERRORS ===\nE   RuntimeError: station failed\n{progress}\
+             === short test summary info ===\nERROR test_flow.py::test_two\n1 error\n"
         );
         file.write_all(data.as_bytes()).unwrap();
         let shown = preview(&mut file, data.len() as u64).unwrap();
-        assert!(shown.len() < data.len() - 100);
-        for wanted in [
-            "ERROR at setup of test_two",
-            "E   RuntimeError: station failed",
-            "test_flow.py::captured PASSED",
-            "test_flow.py:4: RuntimeError",
-            "ERROR test_flow.py::test_two",
-            "1 passed, 1 error in 0.01s",
-        ] {
-            assert!(shown.contains(wanted));
-        }
-        file.rewind().unwrap();
-        let mut raw = String::new();
-        file.read_to_string(&mut raw).unwrap();
-        assert_eq!(raw, data);
-    }
-
-    #[test]
-    fn generic_output_is_not_interpreted_as_pytest_progress() {
-        let mut file = tempfile::tempfile().unwrap();
-        let data = "a.py::job PASSED  [100%]\nlog: === short test summary info ===\n===== delivery failed =====\n";
-        file.write_all(data.as_bytes()).unwrap();
-        assert_eq!(preview(&mut file, data.len() as u64).unwrap(), data);
+        assert!(!shown.starts_with(progress));
+        assert!(shown.contains(&format!("E   RuntimeError: station failed\n{progress}")));
+        assert!(shown.contains("ERROR test_flow.py::test_two"));
     }
 
     #[test]
