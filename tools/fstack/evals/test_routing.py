@@ -329,6 +329,9 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(grade(case, result, sources))
         result["items"][-1]["item"] = self.command(case["result"])
         self.assertTrue(grade(case, result, sources))
+        reply["text"] = case["result"]
+        result["items"][-1]["item"] = reply
+        self.assertEqual(grade(case, result, sources), [])
         result["items"].append({"threadId": "root", "item": self.command(case["result"])})
         self.assertTrue(grade(case, result, sources))
 

@@ -350,8 +350,9 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
             issues.append("Нет подтверждения чтения worker.md самим исполнителем")
         finals = [item["text"].strip().strip("`") for item in worker_items
                   if item["type"] == "agentMessage" and item.get("phase") == "final_answer"]
-        delivered = (any(expected in reply for reply in routing["replies"])
-                     or agent.get("agentPath") in routing.get("encrypted_senders", ()))
+        encrypted = (agent.get("agentPath") in routing.get("encrypted_senders", ())
+                     and not any(expected in output for output in commands))
+        delivered = encrypted or any(expected in reply for reply in routing["replies"])
         if case.get("file") and not any(case["file"][1].strip() in output for output in worker_outputs):
             issues.append("Нет подтверждения чтения исходника исполнителем")
         received = delivered and finals == [expected]
@@ -629,7 +630,7 @@ def main():
 
 def execute(args, cases: dict, expected: dict):
     summary = {**expected, "runs": {}, "metrics": {}, "traces": {}}
-    args.output.mkdir(parents=True, exist_ok=False)
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     for name in cases:
         for number in range(1, args.repetitions + 1):
             key = f"{name}-{number}"
