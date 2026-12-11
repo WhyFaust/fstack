@@ -61,7 +61,6 @@ fn frontmatter_validates_types_and_name() {
         json!({"compatibility":"x".repeat(501)}),
         json!({"allowed-tools":[]}),
         json!({"metadata":{"author":"WhyFaust","version":2}}),
-        json!({"metadata":{"version":"broken"}}),
         json!({"disable-model-invocation":"true"}),
     ] {
         let mut value = base.clone();
@@ -437,6 +436,10 @@ fn complete_package_accepts_minimal_skills_with_explicit_invocation() {
     };
     fs::write(&ui, policy).unwrap();
     validate(manual, "Проверь код.").unwrap();
+    let broken = format!("{manual}metadata:\n  version: broken\n");
+    assert!(validate(&broken, "Проверь код.")
+        .unwrap_err()
+        .contains("верси"));
     assert!(validate(manual, " \t\r\n")
         .unwrap_err()
         .contains("отсутствует текст"));
