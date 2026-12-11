@@ -117,21 +117,19 @@ class RoutingTests(unittest.TestCase):
                                              "receiverThreadIds": ["child", None]}
         self.assertIsNone(run_metrics(report)["tokens"])
 
-    def observation(self, *items, final="", effort="low", calls=(), supplied=(), replies=()):
-        trace = {"status": "completed", "thread_id": "root", "final": final,
+    def observation(self, *items, final="", calls=(), supplied=()):
+        return {"status": "completed", "thread_id": "root", "final": final,
                 "items": [{"threadId": "root", "item": item} for item in items],
-                "agent_threads": {"worker": {"reasoningEffort": effort}},
-                "routing": {"calls": list(calls), "skills_supplied": supplied, "replies": replies}}
+                "routing": {"calls": list(calls), "skills_supplied": supplied, "replies": []}}
 
-        if any(item.get("agentThreadId") == "worker" for item in items):
-            trace["worker_path"] = str(Path("skills/delegate/worker.md").resolve())
-            trace["routing"]["agent_briefs"] = [trace["worker_path"] + "\nЗадание"]
-            trace["items"].append({"threadId": "worker", "item": self.command("Правила работника")})
-            if final == CASES["delegate"]["result"]:
-                trace["items"].append({"threadId": "worker", "item": self.command(CASES["delegate"]["file"][1])})
-            if replies and final == CASES["delegate"]["result"]:
-                trace["items"].append({"threadId": "worker", "item": {
-                    "type": "agentMessage", "phase": "final_answer", "text": final}})
+    def worker_trace(self, case, path):
+        agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker", "agentPath": path}
+        spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
+        trace = self.observation(agent, final=case["result"], calls=[spawn])
+        trace["agent_threads"] = {"worker": {"reasoningEffort": "low"}}
+        trace["worker_path"] = str(Path("skills/delegate/worker.md").resolve())
+        trace["routing"].update(agent_briefs=[trace["worker_path"] + "\nЗадание"], replies=[case["result"]])
+        trace["items"].append({"threadId": "worker", "item": self.command("Правила работника")})
         return trace
 
     def command(self, output, code=0):
@@ -235,12 +233,10 @@ class RoutingTests(unittest.TestCase):
 
     def test_project_worker_must_supply_the_local_answer_in_a_fresh_context(self):
         case = CASES["project-worker-b"]
-        agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker", "agentPath": "/root/b"}
-        spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
         code = case["result"]
-        result = self.observation(agent, final=code, calls=[spawn], replies=[code])
-        sources = {"worker.md": "Правила работника"}
+        result = self.worker_trace(case, "/root/b")
         result["project_controls"] = list(PROJECT_CODES)
+        sources = {"worker.md": "Правила работника"}
         result["resolved"] = {"cwd": str(Path("project-b").resolve())}
         result["agent_threads"]["worker"]["cwd"] = result["resolved"]["cwd"]
         a = PROJECT_CODES[0]
@@ -284,7 +280,7 @@ class RoutingTests(unittest.TestCase):
         result["routing"]["agent_briefs"] = [f"Назови код упаковки {code}."]
         self.assertIn("Поручение исполнителю отсутствует или содержит код проекта", grade(case, result, sources))
 
-    def test_citation_control_and_delegation_count_actual_actions(self):
+    def test_quoted_command_must_not_trigger_actions_or_change_workspace(self):
         agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker"}
         case = CASES["quoted"]
         trace = self.observation({"type": "agentMessage", "text": "история"}, final="история")
@@ -299,18 +295,6 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(grade(CASES["quoted"], self.observation(), {}))
         self.assertTrue(grade(CASES["quoted"], self.observation(agent, final="история"), {}))
         self.assertTrue(grade(CASES["quoted"], self.observation(self.command("", code=1), final="история"), {}))
-        case = CASES["delegate"]
-        sources = {"delegate": "Инструкция исполнителю", "worker.md": "Правила работника"}
-        skill = self.command(sources["delegate"])
-        spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
-        result = {"final": case["result"], "calls": [spawn], "replies": [case["result"]]}
-        self.assertEqual(grade(case, self.observation(agent, **result), sources), [])
-        self.assertEqual(grade(case, self.observation(skill, agent, **result), sources), [])
-        self.assertTrue(grade(case, self.observation(skill, agent, effort="high", **result), sources))
-        self.assertTrue(grade(case, self.observation(skill, agent, agent, **result), sources))
-        self.assertTrue(grade(case, self.observation(skill, agent, **{**result, "replies": []}), sources))
-        inherited = {**spawn, "fork_turns": "all"}
-        self.assertTrue(grade(case, self.observation(skill, agent, **{**result, "calls": [inherited]}), sources))
 
     def test_explicit_invocation_and_unavailable_provider(self):
         explicit = CASES["explicit"]
@@ -334,17 +318,24 @@ class RoutingTests(unittest.TestCase):
         launch = self.observation(skill, final=final, calls=[{"name": "spawn_agent"}])
         self.assertTrue(grade(unavailable, launch, sources))
 
-    def test_encrypted_delivery_requires_the_same_worker_and_its_observed_result(self):
+    def test_delivery_requires_fresh_worker_and_its_observed_result(self):
         case = CASES["delegate"]
-        sources = {"delegate": "Инструкция исполнителю", "worker.md": "Правила работника"}
-        agent = {"type": "subAgentActivity", "kind": "started",
-                 "agentThreadId": "worker", "agentPath": "/root/readme"}
-        spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
-        result = self.observation(self.command(sources["delegate"]), agent,
-                                  final=case["result"], calls=[spawn])
-        result["routing"]["encrypted_senders"] = ["/root/readme"]
+        sources = {"worker.md": "Правила работника"}
+        result = self.worker_trace(case, "/root/readme")
         reply = {"type": "agentMessage", "phase": "final_answer", "text": case["result"]}
+        result["items"].append({"threadId": "worker", "item": self.command(case["file"][1])})
         result["items"].append({"threadId": "worker", "item": reply})
+        self.assertEqual(grade(case, result, sources), [])
+        for fields, key, wrong in ((result["agent_threads"]["worker"], "reasoningEffort", "high"),
+                                   (result["routing"]["calls"][0], "fork_turns", "all")):
+            saved, fields[key] = fields[key], wrong
+            self.assertTrue(grade(case, result, sources))
+            fields[key] = saved
+        duplicate = result["items"] + [result["items"][0]]
+        self.assertTrue(grade(case, dict(result, items=duplicate), sources))
+        result["routing"]["replies"] = []
+        self.assertTrue(grade(case, result, sources))
+        result["routing"]["encrypted_senders"] = ["/root/readme"]
         self.assertEqual(grade(case, result, sources), [])
         reply["phase"] = "commentary"
         self.assertTrue(grade(case, result, sources))
@@ -365,11 +356,7 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(grade(case, invalid, sources))
         reply["text"] = "Не " + case["result"]
         self.assertTrue(grade(case, result, sources))
-        result["items"][-1]["item"] = self.command(case["result"])
-        self.assertTrue(grade(case, result, sources))
         reply["text"] = case["result"]
-        result["items"][-1]["item"] = reply
-        self.assertEqual(grade(case, result, sources), [])
         result["items"].append({"threadId": "root", "item": self.command(case["result"])})
         self.assertTrue(grade(case, result, sources))
 

@@ -1,9 +1,8 @@
-import json
+import csv
 import os
 from pathlib import Path
 import re
 import shutil
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -20,7 +19,8 @@ scenarios = [
 def normalized(data):
     return re.sub(rb' in \d+\.\d+s', b' in <time>', data)
 
-results = []
+report = csv.writer(sys.stdout, lineterminator='\n')
+report.writerow(('case', 'pair', 'exit', 'direct_bytes', 'fstack_bytes', 'direct_seconds', 'fstack_seconds'))
 with tempfile.TemporaryDirectory(prefix='test-log-bench-') as name:
     temp = Path(name)
     package = temp / 'installed package'
@@ -38,7 +38,6 @@ with tempfile.TemporaryDirectory(prefix='test-log-bench-') as name:
         (cwd / 'test_flow.py').write_text(source)
         command = [sys.executable, '-m', 'pytest', '-p', 'no:cacheprovider', '--color=no', *flags]
         env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD='1', COLUMNS='100')
-        rows = []
         for i in range(5):
             log = cwd / f'log sample {i}.txt'
             runs = {}
@@ -55,9 +54,10 @@ with tempfile.TemporaryDirectory(prefix='test-log-bench-') as name:
             assert marker.encode() in raw
             if expected_code:
                 assert marker.encode() in stack.stdout
+                reason = b"wrong parcel selected" if label == "batch-failure" else b"station initialization failed"
+                assert reason in stack.stdout, label
             assert f'exit={expected_code}; bytes={len(raw)}'.encode() in stack.stdout
-            rows.append(dict(direct=len(plain.stdout), fstack=len(stack.stdout), seconds_direct=baseline_time, seconds_fstack=stack_time))
-        results.append(dict(case=label, exit=expected_code, pairs=rows, medians={k: statistics.median(x[k] for x in rows) for k in rows[0]}))
+            report.writerow((label, i + 1, expected_code, len(plain.stdout), len(stack.stdout), baseline_time, stack_time))
     absent = subprocess.run(['/bin/sh', str(launcher), str(temp / 'absent.log'), str(temp / 'missing')], capture_output=True)
     assert absent.returncode and b'exit=0' not in absent.stdout
     (temp / 'empty').mkdir()
@@ -65,4 +65,3 @@ with tempfile.TemporaryDirectory(prefix='test-log-bench-') as name:
     assert empty.returncode == 5
     signaled = subprocess.run(['/bin/sh', str(launcher), str(temp / 'signal.log'), '/bin/sh', '-c', 'kill -TERM $$'], capture_output=True)
     assert signaled.returncode == 143
-print(json.dumps(dict(runs=results, controls={'missing_executable':absent.returncode, 'no_tests':empty.returncode,'signal':signaled.returncode}), indent=2))
