@@ -2,20 +2,18 @@
 from collections import Counter
 import math
 
+from app_server import participants
+
 
 def measured_value(run, metric):
     if metric == "seconds":
         value = run.get("elapsed_seconds")
         return value if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
-    usage = run.get("usage", {})
-    threads = {run.get("thread_id"), *run.get("agent_threads", {})}
-    for entry in run.get("items", ()):
-        item = entry.get("item", {})
-        if item.get("type") == "subAgentActivity" and item.get("kind") == "started":
-            threads.add(item.get("agentThreadId"))
+    usage = run.get("usage") or {}
+    threads = participants(run)
     if None in threads or not threads <= usage.keys():
         return None
-    totals = [(observed or {}).get("total", {}).get("totalTokens") for observed in usage.values()]
+    totals = [((usage[thread] or {}).get("total") or {}).get("totalTokens") for thread in threads]
     return sum(totals) if all(type(value) is int and value > 0 for value in totals) else None
 
 

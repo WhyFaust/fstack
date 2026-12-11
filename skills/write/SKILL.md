@@ -3,7 +3,7 @@ name: write
 description: "Пишет или редактирует готовый к использованию текст, сохраняя голос автора и границы фактов."
 disable-model-invocation: true
 metadata:
-  version: "2.1.5"
+  version: "2.1.6"
 ---
 
 # Писать и редактировать текст

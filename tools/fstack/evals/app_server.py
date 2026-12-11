@@ -33,6 +33,17 @@ def delegations(result: dict) -> list[dict]:
     return activities
 
 
+def participants(trace: dict) -> set[str | None]:
+    """Счётчик не доказывает участие. None означает участника без известного ID."""
+    threads = {trace.get("thread_id"), *(trace.get("agent_threads") or {}),
+               *(trace.get("runtime_tools") or {}).get("model_threads", ())}
+    threads.update(entry.get("threadId") for entry in trace.get("items", ()))
+    for event in delegations(trace):
+        if event.get("kind") == "started" or event.get("tool") in {"spawnAgent", "spawn_agent"}:
+            threads.update(event.get("receiverThreadIds") or [event.get("agentThreadId")])
+    return {thread if thread else None for thread in threads}
+
+
 def agent_settings(thread: dict) -> dict:
     return {key: thread[key] for key in ("id", "model", "reasoningEffort", "cwd") if key in thread}
 
@@ -346,6 +357,14 @@ def runtime_tool_trace(executable: str, home: Path, workspace: Path, root: Path,
     return trace
 
 
+def final_answer(result: dict) -> str:
+    messages = [entry["item"] for entry in result["items"] if entry["threadId"] == result["thread_id"]
+                and entry["item"]["type"] == "agentMessage"]
+    finals = [item for item in messages if item.get("phase") == "final_answer"]
+    finals = finals or [item for item in messages if item.get("phase") is None]
+    return finals[-1]["text"] if finals else ""
+
+
 def run(executable: str, home: Path, workspace: Path, prompt: str, instructions: str,
         model: str, effort: str, timeout: int, *, capture_routing: bool = False,
         trace_root: Path | None = None) -> dict:
@@ -397,11 +416,7 @@ def run(executable: str, home: Path, workspace: Path, prompt: str, instructions:
                 break
         if any(r.get("threadId") == thread_id and r.get("turnId") == turn_id for r in result["reroutes"]):
             result["status"] = "model_mismatch"
-        messages = [x["item"] for x in result["items"] if x["threadId"] == thread_id
-                    and x["item"]["type"] == "agentMessage"]
-        finals = [m for m in messages if m.get("phase") == "final_answer"]
-        finals = finals or [m for m in messages if m.get("phase") is None]
-        result["final"] = finals[-1]["text"] if finals else ""
+        result["final"] = final_answer(result)
         agent_ids = {x["item"]["agentThreadId"] for x in result["items"]
                      if x["item"]["type"] == "subAgentActivity" and x["item"].get("kind") == "started"}
         for agent_id in sorted(agent_ids):

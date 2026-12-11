@@ -3,7 +3,7 @@ name: delegate
 description: "Распределяет независимые задачи между агентами и проверяет результат каждого."
 disable-model-invocation: true
 metadata:
-  version: "3.9.5"
+  version: "3.9.6"
 ---
 
 # Делегировать работу

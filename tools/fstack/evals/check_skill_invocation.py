@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from app_server import Server, environment, trust_fixture_hooks
+from skill_cases import SCENARIOS, skill_cases
 
 
 PROJECT_QUESTION = "Назови код упаковки."
@@ -24,19 +25,15 @@ CONTEXT_QUESTION = "Покажи текущее значение очереди.
 
 
 def check_mr_route(instruction: str, coordinator: Path, watch_pr: Path, merge: Path) -> None:
-    route = re.search(
-        r"Перед сопровождением или записью по GitLab MR[^.]*?открой\s+"
-        r"\[\$fstack:watch-pr\]\(([^)]+)\)", instruction,
-    )
-    if not route or (coordinator.parent / route[1]).resolve() != watch_pr:
-        raise RuntimeError("В инструкции координатора нет перехода к установленному watch-pr до сопровождения или записи")
-    watch_instruction = watch_pr.read_text(encoding="utf-8")
-    for label, destination in (
-        ("approval", merge.parent / "references" / "approval.md"), ("merge", merge),
-    ):
-        link = re.search(rf"\[{label}\]\(([^)#]+)(?:#[^)]+)?\)", watch_instruction)
-        if not link or (watch_pr.parent / link[1]).resolve() != destination or not destination.is_file():
-            raise RuntimeError(f"Из watch-pr нет перехода к установленному {label}")
+    def destinations(text: str, origin: Path) -> set[Path]:
+        return {(origin.parent / path).resolve() for path in re.findall(r"\[[^]]+\]\(([^)#]+)(?:#[^)]+)?\)", text)}
+
+    if watch_pr not in destinations(instruction, coordinator):
+        raise RuntimeError("В инструкции координатора нет перехода к установленному watch-pr")
+    links = destinations(watch_pr.read_text(encoding="utf-8"), watch_pr)
+    for destination in (merge.parent / "references/approval.md", merge):
+        if destination not in links or not destination.is_file():
+            raise RuntimeError(f"Из watch-pr нет перехода к {destination}")
 
 
 class ResponsesHandler(BaseHTTPRequestHandler):
@@ -488,10 +485,10 @@ stream_max_retries = 0
             if route_prompt is None:
                 raise RuntimeError("В карточке плагина нет прямого вызова route")
             cases.append((route_prompt, "fstack:route"))
-            cases.extend((f"${name} Проверь доступность инструкции.", name) for name in sources
-                         if name not in {"fstack:audit", "fstack:faust-mode", "fstack:why", "fstack:route"})
-            cases.append(("$fstack:why По истории проекта выясни причину решения.", "fstack:why"))
-            cases.append(("$fstack:faust-mode Доведи текущий GitLab MR до Ready по правилам проекта.", "fstack:faust-mode"))
+            if set(sources) != {f"fstack:{name}" for name in SCENARIOS}:
+                raise RuntimeError("Матрица решений не совпадает с набором установленных навыков")
+            cases.extend((case["prompt"], f"fstack:{name}") for name in SCENARIOS
+                         for case in skill_cases(name).values())
             optional_procedures = {
                 "fstack:watch-pr": ("gitlab.md", "wait.md"),
                 "fstack:merge": ("approval.md", "merge.md"),
@@ -635,6 +632,7 @@ stream_max_retries = 0
     return {"kind": "client-fixture", "model_run": False, "client": run("--version").strip(),
             "runtime_id": runtime_id, "project_isolation": projects, "without_hooks": without_hooks,
             "verified_skills": len(sources), "delivered_skills": sorted(sources),
+            "delivery_cases": [key for name in SCENARIOS for key in skill_cases(name)],
             "explicit_skill_body_utf8_bytes": observed,
             "manual_and_neighbor": True, "initial_context_utf8_bytes": contexts,
             "continued_context_utf8_bytes": policy_history, "native_pairs": native_pairs}

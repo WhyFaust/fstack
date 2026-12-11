@@ -1,6 +1,6 @@
 {
   "name": "fstack",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Навыки Codex для поиска причин сбоев, изменений кода и проверки результата.",
   "author": {
     "name": "WhyFaust"
@@ -13,8 +13,8 @@
     "shortDescription": "Разбор кода, изменения и проверки в Codex",
     "longDescription": "Вызови один навык для конкретной задачи. Для работы в несколько этапов используй /faust-mode: Codex подберёт нужные методы и покажет, что проверил.",
     "defaultPrompt": [
-      "/faust-mode Выполни задачу с проверкой результата.",
-      "$fstack:route Подбери метод для моей задачи."
+      "/faust-mode Найди причину падения теста импорта, исправь её и проверь соседний случай.",
+      "$fstack:route Как выяснить, почему в проекте изменили формат дат?"
     ],
     "developerName": "Faust",
     "websiteURL": "https://github.com/WhyFaust/fstack",

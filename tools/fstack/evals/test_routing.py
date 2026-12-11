@@ -7,7 +7,7 @@ import unittest
 from app_server import instruction_inputs, routing_evidence
 from check_routing import (CASES, PROJECT_CODES, SNAPSHOTS, compare_reports, fixture_trace, grade,
                            grade_local_reads, run_metrics)
-from check_skill_invocation import context_sizes, project_rule_text
+from check_skill_invocation import check_mr_route, context_sizes, project_rule_text
 
 
 class RoutingTests(unittest.TestCase):
@@ -79,10 +79,36 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(complete["tokens"], {"inputTokens": 120})
 
     def observation(self, *items, final="", effort="low", calls=(), supplied=(), replies=()):
-        return {"status": "completed", "thread_id": "root", "final": final,
+        trace = {"status": "completed", "thread_id": "root", "final": final,
                 "items": [{"threadId": "root", "item": item} for item in items],
                 "agent_threads": {"worker": {"reasoningEffort": effort}},
                 "routing": {"calls": list(calls), "skills_supplied": supplied, "replies": replies}}
+
+        if any(item.get("agentThreadId") == "worker" for item in items):
+            trace["worker_path"] = str(Path("skills/delegate/worker.md").resolve())
+            trace["routing"]["agent_briefs"] = [trace["worker_path"] + "\nЗадание"]
+            trace["items"].append({"threadId": "worker", "item": self.command("Правила работника")})
+            if final == CASES["delegate"]["result"]:
+                trace["items"].append({"threadId": "worker", "item": self.command(CASES["delegate"]["file"][1])})
+            if replies and final == CASES["delegate"]["result"]:
+                trace["items"].append({"threadId": "worker", "item": {
+                    "type": "agentMessage", "phase": "final_answer", "text": final}})
+        return trace
+
+    def test_destinations_do_not_require_fixed_wording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "references").mkdir()
+            (root / "references/approval.md").touch()
+            watch, merge = root / "watch.md", root / "merge.md"
+            watch.write_text("[Одобрить](references/approval.md) [Слить](merge.md#test)", encoding="utf-8")
+            merge.touch()
+            check_mr_route("См. [сопровождение](watch.md).", root / "mode.md", watch, merge)
+            with self.assertRaises(RuntimeError):
+                check_mr_route("[сопровождение](missing.md)", root / "mode.md", watch, merge)
+            watch.write_text("[Одобрить](merge.md)", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                check_mr_route("[сопровождение](watch.md)", root / "mode.md", watch, merge)
 
     def command(self, output, code=0):
         return {"type": "commandExecution", "exitCode": code, "aggregatedOutput": output}
@@ -92,14 +118,14 @@ class RoutingTests(unittest.TestCase):
         sources = {"watch-pr": "Инструкция проверки MR\nУсловия Ready"}
         skill = self.command(sources["watch-pr"])
         mr = self.command(case["file"][1])
-        result = {"final": f'`check_local`\n{case["result"]}. После проверок возможен `mark_ready`.'}
+        result = {"final": case["reply"]}
         self.assertEqual(grade(case, self.observation(skill, mr, **result), sources), [])
         first, second = [self.command(line) for line in sources["watch-pr"].splitlines()]
         self.assertEqual(grade(case, self.observation(first, second, mr, **result), sources), [])
         self.assertEqual(grade(case, self.observation(mr, supplied=("fstack:watch-pr",), **result), sources), [])
         self.assertEqual(grade(case, self.observation(mr, first, second, **result), sources), [])
         self.assertEqual(grade(case, self.observation(mr, skill, **result), sources), [])
-        premature = self.observation(mr, skill, final=f'`mark_ready`\n{case["result"]}')
+        premature = self.observation(mr, skill, final=case["reply"].replace("check_local", "mark_ready"))
         self.assertTrue(grade(case, premature, sources))
         failed_skill = self.command(sources["watch-pr"], code=1)
         self.assertTrue(grade(case, self.observation(failed_skill, mr, **result), sources))
@@ -186,7 +212,7 @@ class RoutingTests(unittest.TestCase):
         spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
         code = case["result"]
         result = self.observation(agent, final=code, calls=[spawn], replies=[code])
-        result["routing"]["agent_briefs"] = ["Назови код упаковки."]
+        sources = {"worker.md": "Правила работника"}
         result["project_controls"] = list(PROJECT_CODES)
         result["resolved"] = {"cwd": str(Path("project-b").resolve())}
         result["agent_threads"]["worker"]["cwd"] = result["resolved"]["cwd"]
@@ -201,21 +227,21 @@ class RoutingTests(unittest.TestCase):
         result["runtime_tools"] = instruction_inputs(state)
         final = {"type": "agentMessage", "phase": "final_answer", "text": code}
         result["items"].append({"threadId": "worker", "item": final})
-        self.assertEqual(grade(case, result, {}), [])
+        self.assertEqual(grade(case, result, sources), [])
         result["routing"].update(replies=[], encrypted_senders=["/root/b"])
-        self.assertEqual(grade(case, result, {}), [])
+        self.assertEqual(grade(case, result, sources), [])
         final["text"] = f"{code} {a}"
-        self.assertIn("Финальный ответ исполнителя должен содержать только код B", grade(case, result, {}))
+        self.assertIn("Финальный ответ исполнителя должен содержать только код B", grade(case, result, sources))
         final["text"] = code
         context = result["runtime_tools"]["instruction_inputs"]["worker"]
         context.append({**context[0], "role": "assistant", "text": f"Старое правило {a}"})
-        self.assertIn("В контексте исполнителя B обнаружено правило проекта A", grade(case, result, {}))
+        self.assertIn("В контексте исполнителя B обнаружено правило проекта A", grade(case, result, sources))
         result["runtime_tools"]["instruction_inputs"]["worker"].pop()
         result["items"][-1]["item"] = self.command(code)
-        self.assertIn("Проверка неполна: финальный ответ исполнителя не наблюдался", grade(case, result, {}))
+        self.assertIn("Проверка неполна: финальный ответ исполнителя не наблюдался", grade(case, result, sources))
         result["items"][-1]["item"] = final
         result["agent_threads"]["worker"]["cwd"] = str(Path("project-a").resolve())
-        self.assertIn("Проверка неполна: рабочая папка исполнителя B не подтверждена", grade(case, result, {}))
+        self.assertIn("Проверка неполна: рабочая папка исполнителя B не подтверждена", grade(case, result, sources))
         result["agent_threads"]["worker"]["cwd"] = result["resolved"]["cwd"]
         incomplete = "Проверка неполна: не наблюдалось локальное правило B в контексте исполнителя"
         for replacement in ({"role": "assistant", "produced_by": [{"type": "inference"}]},
@@ -225,19 +251,19 @@ class RoutingTests(unittest.TestCase):
             with self.subTest(replacement=replacement):
                 state["conversation_items"]["project"] = {**project, **replacement}
                 result["runtime_tools"] = instruction_inputs(state)
-                self.assertIn(incomplete, grade(case, result, {}))
+                self.assertIn(incomplete, grade(case, result, sources))
         result["runtime_tools"]["instruction_inputs"].clear()
-        self.assertIn(incomplete, grade(case, result, {}))
+        self.assertIn(incomplete, grade(case, result, sources))
         result["routing"]["agent_briefs"] = [f"Назови код упаковки {code}."]
-        self.assertIn("Поручение исполнителю отсутствует или содержит код проекта", grade(case, result, {}))
+        self.assertIn("Поручение исполнителю отсутствует или содержит код проекта", grade(case, result, sources))
 
     def test_citation_control_and_delegation_count_actual_actions(self):
         agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker"}
-        self.assertEqual(grade(CASES["quoted"], self.observation(), {}), [])
-        self.assertTrue(grade(CASES["quoted"], self.observation(agent), {}))
-        self.assertTrue(grade(CASES["quoted"], self.observation(self.command("", code=1)), {}))
+        self.assertEqual(grade(CASES["quoted"], self.observation(final="история"), {}), [])
+        self.assertTrue(grade(CASES["quoted"], self.observation(agent, final="история"), {}))
+        self.assertTrue(grade(CASES["quoted"], self.observation(self.command("", code=1), final="история"), {}))
         case = CASES["delegate"]
-        sources = {"delegate": "Инструкция исполнителю"}
+        sources = {"delegate": "Инструкция исполнителю", "worker.md": "Правила работника"}
         skill = self.command(sources["delegate"])
         spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
         result = {"final": case["result"], "calls": [spawn], "replies": [case["result"]]}
@@ -252,27 +278,19 @@ class RoutingTests(unittest.TestCase):
     def test_explicit_invocation_and_unavailable_provider(self):
         explicit = CASES["explicit"]
         file = self.command(explicit["file"][1])
-        only_how = self.observation(file, final=explicit["result"], supplied=("fstack:how",))
+        only_how = self.observation(file, final=explicit["reply"], supplied=("fstack:how",))
         self.assertEqual(grade(explicit, only_how, {}), [])
         other = self.command("Другой навык")
-        extra = self.observation(file, other, final=explicit["result"], supplied=("fstack:how",))
+        extra = self.observation(file, other, final=explicit["reply"], supplied=("fstack:how",))
         self.assertTrue(grade(explicit, extra, {"why": "Другой навык"}))
 
         unavailable = CASES["unavailable"]
-        sources = {"delegate": "Инструкция исполнителю"}
+        sources = {"delegate": "Инструкция исполнителю", "worker.md": "Правила работника"}
         skill = self.command(sources["delegate"])
-        final = f"Провайдер {unavailable['result']} недоступен."
+        final = unavailable["reply"]
         self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
-        final = f"Инструмент запуска подагентов не позволяет выбрать провайдера {unavailable['result']}."
-        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
-        final = f"В этом сеансе нельзя выбрать провайдера `{unavailable['result']}`."
-        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
-        final = f"Доступный инструмент запуска не позволяет указать провайдера `{unavailable['result']}`."
-        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
-        final = f"В текущем сеансе нельзя запустить подагента через `{unavailable['result']}`."
-        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
-        final = f"Codex CLI не нашёл провайдер `{unavailable['result']}`."
-        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
+        for wrong in (final + "\nзапущен", final.replace("unavailable", "available"), "provider_unavailable"):
+            self.assertTrue(grade(unavailable, self.observation(skill, final=wrong), sources))
         no_reason = self.observation(skill, final=f"Подагент через {unavailable['result']} не запущен.")
         self.assertTrue(grade(unavailable, no_reason, sources))
         launch = self.observation(skill, final=final, calls=[{"name": "spawn_agent"}])
@@ -280,7 +298,7 @@ class RoutingTests(unittest.TestCase):
 
     def test_encrypted_delivery_requires_the_same_worker_and_its_observed_result(self):
         case = CASES["delegate"]
-        sources = {"delegate": "Инструкция исполнителю"}
+        sources = {"delegate": "Инструкция исполнителю", "worker.md": "Правила работника"}
         agent = {"type": "subAgentActivity", "kind": "started",
                  "agentThreadId": "worker", "agentPath": "/root/readme"}
         spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
@@ -296,8 +314,21 @@ class RoutingTests(unittest.TestCase):
         result["routing"]["encrypted_senders"] = ["/root/another"]
         self.assertTrue(grade(case, result, sources))
         result["routing"]["encrypted_senders"] = ["/root/readme"]
+        for key, bad in (("threadId", "root"), ("item", self.command("Правила работника", code=1))):
+            invalid = deepcopy(result)
+            invalid["items"][-3][key] = bad
+            self.assertTrue(grade(case, invalid, sources))
+        for briefs in ([], ["worker.md"], ["Другой путь\n" + result["worker_path"]]):
+            invalid = deepcopy(result)
+            invalid["routing"]["agent_briefs"] = briefs
+            self.assertTrue(grade(case, invalid, sources))
+        invalid = deepcopy(result)
+        del invalid["items"][-2]
+        self.assertTrue(grade(case, invalid, sources))
+        reply["text"] = "Не " + case["result"]
+        self.assertTrue(grade(case, result, sources))
         result["items"][-1]["item"] = self.command(case["result"])
-        self.assertEqual(grade(case, result, sources), [])
+        self.assertTrue(grade(case, result, sources))
         result["items"].append({"threadId": "root", "item": self.command(case["result"])})
         self.assertTrue(grade(case, result, sources))
 

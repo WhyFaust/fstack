@@ -3,7 +3,7 @@ name: research-text
 description: "Finds verified facts and sources for copy; distinguishes a timely event from a reprint."
 disable-model-invocation: true
 metadata:
-  version: "2.0.11"
+  version: "2.0.12"
 ---
 
 # Research for text

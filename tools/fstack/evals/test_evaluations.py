@@ -324,6 +324,27 @@ class DispatchContractTests(unittest.TestCase):
         runs[-1]["check"]["status"] = "fail"
         self.assertEqual(self.decide((plan, cases, runs, judgments)), "revise")
 
+    def test_unrelated_or_unmeasured_threads_cannot_create_a_saving(self):
+        data = plan, cases, runs, judgments = self.fixture()
+        plan["efficiency"] = {"metric": "tokens", "minimum_percent": 15}
+        for judgment in judgments:
+            judgment["verdict"]["winner"] = "tie"
+        for run in runs:
+            run.update(thread_id="root", usage={"root": {"total": {"totalTokens": 100}}})
+            if run["variant"] == "baseline":
+                run["usage"]["unrelated"] = {"total": {"totalTokens": 999}}
+        self.assertNotEqual(self.decide(data), "accept")
+        for run in runs:
+            if run["variant"] == "candidate":
+                run["usage"]["root"]["total"]["totalTokens"] = 50
+                run["items"] = [{"threadId": "root", "item": {"type": "collabAgentToolCall",
+                                "tool": "spawnAgent", "receiverThreadIds": ["worker"]}}]
+        self.assertEqual(self.decide(data), "inconclusive")
+        for run in runs:
+            if run["variant"] == "candidate":
+                run["usage"]["worker"] = {"total": {"totalTokens": 20}}
+        self.assertEqual(self.decide(data), "accept")
+
     def test_efficiency_does_not_hide_a_material_slowdown(self):
         plan, cases, runs, judgments = self.fixture()
         plan["efficiency"] = {"metric": "seconds", "minimum_percent": 15}

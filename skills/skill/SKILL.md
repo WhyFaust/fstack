@@ -3,7 +3,7 @@ name: skill
 description: "Создаёт и адаптирует навыки, проверяет сохранность рабочих приёмов на примерах."
 disable-model-invocation: true
 metadata:
-  version: "2.5.4"
+  version: "2.5.5"
 ---
 
 # Создать или адаптировать навык
