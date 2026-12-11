@@ -69,30 +69,23 @@ class RoutingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(verified_reports(root, plan))
 
-    def test_model_comparison_requires_matching_inputs_and_keeps_missing_metrics(self):
-        entry = run_metrics({"issues": [], "trace": {"elapsed_seconds": 2, "routing": {"calls": []}}})
-        baseline = {"kind": "model-routing", "model_run": True, "revision": "a" * 40, "client": "fixture",
-                    "model": "fixture", "effort": "medium", "hooks": True, "case_plan": {"repetitions": 1},
-                    "metrics": {"quoted-1": entry}}
-        candidate = {**baseline, "revision": "b" * 40}
-        result = compare_reports(baseline, candidate)["candidate"]
-        self.assertEqual(result["passed"], 1)
-        self.assertIsNone(result["metrics"]["quoted-1"]["tokens"])
-        self.assertIsNone(result["metrics"]["quoted-1"]["runtime_calls"])
-        with self.assertRaises(ValueError):
-            compare_reports(baseline, {**candidate, "effort": "high"})
-
     def test_comparison_times_only_paired_successes_and_records_gaps(self):
         baseline = {"kind": "model-routing", "model_run": True, "revision": "a" * 40, "client": "fixture",
                     "model": "fixture", "effort": "medium", "hooks": True,
                     "case_plan": {"runs": ["paired", "failed", "untimed", "missing"]}}
-        base = {"paired": {"seconds": 2, "issues": []}, "failed": {"seconds": 60, "issues": []},
+        measured = run_metrics({"issues": [], "trace": {"elapsed_seconds": 2, "routing": {"calls": []}}})
+        base = {"paired": measured, "failed": {"seconds": 60, "issues": []},
                 "untimed": {"seconds": 40, "issues": []}, "missing": {"seconds": 30, "issues": []}}
         candidate = {**baseline, "revision": "b" * 40, "metrics": {
             "paired": {"seconds": 3, "issues": []}, "failed": {"seconds": 0.1, "issues": ["неверный результат"]},
             "untimed": {"seconds": None, "issues": []},
         }}
-        result = compare_reports({**baseline, "metrics": base}, candidate)
+        baseline["metrics"] = base
+        with self.assertRaises(ValueError):
+            compare_reports(baseline, {**candidate, "effort": "high"})
+        result = compare_reports(baseline, candidate)
+        self.assertIsNone(result["baseline"]["metrics"]["paired"]["tokens"])
+        self.assertIsNone(result["baseline"]["metrics"]["paired"]["runtime_calls"])
         self.assertEqual(result["passed_pairs"], ["paired", "untimed"])
         self.assertEqual(result["timed_pairs"], ["paired"])
         self.assertEqual(result["passed_pairs_missing_time"], ["untimed"])

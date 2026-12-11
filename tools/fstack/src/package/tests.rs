@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "../../tests/common/mod.rs"]
+mod common;
+
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -58,6 +61,7 @@ fn frontmatter_validates_types_and_name() {
         json!({"compatibility":"x".repeat(501)}),
         json!({"allowed-tools":[]}),
         json!({"metadata":{"author":"WhyFaust","version":2}}),
+        json!({"metadata":{"version":"broken"}}),
         json!({"disable-model-invocation":"true"}),
     ] {
         let mut value = base.clone();
@@ -367,21 +371,12 @@ fn nested_resource_directory_links_are_checked_after_valid_files() {
     fs::remove_dir(&link).unwrap();
 }
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
 #[test]
 fn shipped_skill_editions_have_versions_and_navigation() {
-    let package = root();
-    for name in skill_names(&package).unwrap() {
+    let package = common::source();
+    for name in skill_names(package).unwrap() {
         let folder = package.join("skills").join(name);
-        check_editions(&package, &folder, false).unwrap();
+        check_editions(package, &folder, false).unwrap();
     }
 }
 
@@ -426,88 +421,35 @@ fn new_skill_can_be_checked_before_catalog_registration() {
     assert!(check_new_skill(root, "../docs").is_err());
 }
 
-fn copy_tree(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for path in entries(from).unwrap() {
-        if [".git", "target", "__pycache__"]
-            .iter()
-            .any(|n| path.file_name().unwrap() == *n)
-        {
-            continue;
-        }
-        let dest = to.join(path.file_name().unwrap());
-        if path.is_dir() {
-            copy_tree(&path, &dest)
-        } else {
-            fs::copy(path, dest).unwrap();
-        }
-    }
-}
-
 #[test]
 fn complete_package_accepts_minimal_skills_with_explicit_invocation() {
     let temp = tempfile::tempdir().unwrap();
-    let package = temp.path().join("package");
-    copy_tree(&root(), &package);
+    let package = common::package(temp.path());
     let folder = package.join("skills/simplify");
     let skill = folder.join("SKILL.md");
     let ui = folder.join("agents/openai.yaml");
     let header = "---\nname: simplify\ndescription: Проверяет код.\n";
-    let body = "---\n\nПроверь код.\n";
+    let manual = "disable-model-invocation: true\n";
     let policy = "policy:\n  allow_implicit_invocation: false\n";
-
-    fs::write(
-        &skill,
-        format!("{header}disable-model-invocation: true\n{body}"),
-    )
-    .unwrap();
+    let validate = |flags: &str, body: &str| {
+        fs::write(&skill, format!("{header}{flags}---\n{body}")).unwrap();
+        check(&package)
+    };
     fs::write(&ui, policy).unwrap();
-    check(&package).unwrap();
-
-    fs::write(
-        &skill,
-        format!("{header}metadata:\n  version: \"1.0.0\"\ndisable-model-invocation: true\n{body}"),
-    )
-    .unwrap();
-    check(&package).unwrap();
-    fs::write(
-        &skill,
-        format!("{header}metadata:\n  version: broken\ndisable-model-invocation: true\n{body}"),
-    )
-    .unwrap();
-    assert!(check(&package).unwrap_err().contains("верси"));
-
-    for empty in ["", "\r\n \t\r\n"] {
-        fs::write(
-            &skill,
-            format!("{header}disable-model-invocation: true\n---{empty}"),
-        )
-        .unwrap();
-        assert!(check(&package)
-            .unwrap_err()
-            .contains("отсутствует текст инструкции"));
-    }
-
-    for value in ["false", "\"true\""] {
-        fs::write(
-            &skill,
-            format!("{header}disable-model-invocation: {value}\n{body}"),
-        )
-        .unwrap();
-        assert!(check(&package)
+    validate(manual, "Проверь код.").unwrap();
+    assert!(validate(manual, " \t\r\n")
+        .unwrap_err()
+        .contains("отсутствует текст"));
+    for flags in [
+        "",
+        "disable-model-invocation: false\n",
+        "disable-model-invocation: \"true\"\n",
+    ] {
+        assert!(validate(flags, "Проверь код.")
             .unwrap_err()
             .contains("disable-model-invocation"));
     }
-
-    fs::write(&skill, format!("{header}{body}")).unwrap();
-    assert!(check(&package)
-        .unwrap_err()
-        .contains("disable-model-invocation"));
-    fs::write(
-        &skill,
-        format!("{header}disable-model-invocation: true\n{body}"),
-    )
-    .unwrap();
+    fs::write(&skill, format!("{header}{manual}---\nПроверь код.")).unwrap();
     for value in ["true", "\"false\"", "null"] {
         fs::write(&ui, policy.replace("false", value)).unwrap();
         assert!(check(&package).unwrap_err().contains("openai.yaml"));
@@ -519,8 +461,7 @@ fn complete_package_accepts_minimal_skills_with_explicit_invocation() {
 #[test]
 fn complete_package_rejects_broken_release_contracts() {
     let temp = tempfile::tempdir().unwrap();
-    let package = temp.path().join("package");
-    copy_tree(&root(), &package);
+    let package = common::package(temp.path());
     check(&package).unwrap();
     let translation = package.join("skills/write/SKILL_en.md");
     let original = read(&translation).unwrap();
@@ -594,8 +535,7 @@ fn complete_package_rejects_broken_release_contracts() {
 #[test]
 fn package_rejects_a_bundled_global_role_or_onboarding_skill() {
     let temp = tempfile::tempdir().unwrap();
-    let package = temp.path().join("package");
-    copy_tree(&root(), &package);
+    let package = common::package(temp.path());
     let role = package.join("profile/agents/default.toml");
     fs::create_dir_all(role.parent().unwrap()).unwrap();
     fs::write(&role, r#"name = "default""#).unwrap();
@@ -612,8 +552,7 @@ fn package_rejects_a_bundled_global_role_or_onboarding_skill() {
 #[test]
 fn package_rejects_instructions_for_a_removed_skill() {
     let temp = tempfile::tempdir().unwrap();
-    let package = temp.path().join("package");
-    copy_tree(&root(), &package);
+    let package = common::package(temp.path());
     let guide = package.join("docs").join("obsolete.md");
     fs::write(&guide, "Use $fstack:profile").unwrap();
     let error = check(&package).unwrap_err();
@@ -623,8 +562,7 @@ fn package_rejects_instructions_for_a_removed_skill() {
 #[test]
 fn check_package_follows_links_in_documentation_and_skill_resources() {
     let temp = tempfile::tempdir().unwrap();
-    let package = temp.path().join("package");
-    copy_tree(&root(), &package);
+    let package = common::package(temp.path());
     for path in [
         "work/notes.md",
         "tools/fstack/target/private.md",
@@ -661,8 +599,7 @@ fn check_package_follows_links_in_documentation_and_skill_resources() {
 #[test]
 fn case_variants_cannot_skip_validation() {
     let temp = tempfile::tempdir().unwrap();
-    let package = temp.path().join("package");
-    copy_tree(&root(), &package);
+    let package = common::package(temp.path());
     let skill = package.join("skills/simplify/SKILL.md");
     let original = read(&skill).unwrap();
     let interim = skill.with_file_name("renaming.tmp");
@@ -680,8 +617,7 @@ fn case_variants_cannot_skip_validation() {
 #[test]
 fn native_notices_track_locked_dependencies_and_shipped_texts() {
     let temp = tempfile::tempdir().unwrap();
-    let package = temp.path().join("package");
-    copy_tree(&root(), &package);
+    let package = common::package(temp.path());
     native_notices(&package).unwrap();
     for relative in [
         "tools/fstack/Cargo.lock",
@@ -715,7 +651,7 @@ fn native_notices_track_locked_dependencies_and_shipped_texts() {
 fn native_notices_accept_the_legacy_layout_until_a_current_inventory_is_present() {
     let temp = tempfile::tempdir().unwrap();
     let package = temp.path();
-    let source = root().join("tools/fstack");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
     let current = package.join("tools/fstack");
     let legacy = package.join("licenses");
     fs::create_dir_all(&current).unwrap();

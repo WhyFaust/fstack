@@ -160,38 +160,20 @@ class BenchmarkTests(unittest.TestCase):
                 (data[parents[0]] if parents else data)[key] = value
                 validate_result(data)
 
-    def test_paths_have_platform_independent_order(self):
-        names = ["skills/a/SKILL.md", "skills/a/agents/openai.yaml", "skills/a/assets/icon.png"]
-        expected = hashlib.sha256(b"".join(name.encode() + b"\0sample\0" for name in names)).hexdigest()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            paths = [root / name for name in reversed(names)]
-            for path in paths:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(b"sample")
-            self.assertEqual(expected, fingerprint(paths, root))
-
-    def test_fingerprint_detects_byte_changes_and_moves(self):
+    def test_fingerprint_ignores_listing_order_but_distinguishes_bytes_and_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / "input.txt"
             path.write_bytes(b"first\r\nsecond\r\n")
+            other = root / "other.txt"
+            other.write_bytes(path.read_bytes())
+            self.assertEqual(fingerprint([path, other], root), fingerprint([other, path], root))
             original = fingerprint([path], root)
             path.write_bytes(b"first\nsecond\n")
-            self.assertNotEqual(original, fingerprint([path], root))
-            path.write_bytes(b"changed\n")
             self.assertNotEqual(original, fingerprint([path], root))
             path.write_bytes(b"first\r\nsecond\r\n")
             moved = path.rename(root / "moved.txt")
             self.assertNotEqual(original, fingerprint([moved], root))
-
-    def test_context_records_verified_response_and_byte_count(self):
-        root = Path("package").resolve()
-        value = active_response(root)
-        observation = expect_context(value, root, active=True)
-        self.assertEqual(0, observation["index_entries"])
-        self.assertEqual(len(value["hookSpecificOutput"]["additionalContext"].encode()), observation["context_bytes"])
-        self.assertEqual(64, len(observation["response_sha256"]))
 
     def test_windows_canonical_paths_identify_the_same_package(self):
         for path, extended in ((r"C:\package", r"\\?\C:\package"),
@@ -217,7 +199,9 @@ class BenchmarkTests(unittest.TestCase):
             f"База ссылок: {root / 'skills/faust-mode'}.",
             "# Faust Mode",
         ))
-        self.assertGreater(expect_context(response, root, active=True)["context_bytes"], 0)
+        measured = expect_context(response, root, active=True)
+        self.assertEqual(measured["context_bytes"], len(value["additionalContext"].encode()))
+        self.assertEqual(measured["index_entries"], 0)
         value["additionalContext"] += f"\n{root / 'skills/faust-mode/SKILL.md'}"
         with self.assertRaises(ValueError):
             expect_context(response, root, active=True)

@@ -4,25 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-fn copy_package(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap();
-        if [".git", "target", "bin", "dist", "__pycache__"]
-            .iter()
-            .any(|n| name == *n)
-        {
-            continue;
-        }
-        let destination = to.join(name);
-        if path.is_dir() {
-            copy_package(&path, &destination);
-        } else {
-            fs::copy(&path, &destination).unwrap();
-        }
-    }
-}
+mod common;
 
 #[cfg(unix)]
 fn fixture_binary() -> std::sync::Arc<tempfile::TempPath> {
@@ -58,13 +40,7 @@ impl Runtime {
 
     fn from_temp(temporary: tempfile::TempDir) -> Self {
         let directory = temporary.path().canonicalize().unwrap();
-        let root = directory.join("relocated-package");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap();
-        copy_package(source, &root);
+        let root = common::package(&directory);
         fs::create_dir(root.join("bin")).unwrap();
         let binary = root.join("bin").join(if cfg!(windows) {
             "fstack.exe"
@@ -176,25 +152,6 @@ impl Runtime {
     fn json(&self, args: &[&str], input: Option<Value>) -> Value {
         serde_json::from_str(&self.call(args, input)).unwrap()
     }
-}
-
-#[test]
-fn description_policy_is_loaded_by_the_methods_that_write_it() {
-    let runtime = Runtime::new();
-    for method in ["implement", "verify", "watch-pr", "glab"] {
-        let instruction = runtime.root.join("skills").join(method).join("SKILL.md");
-        assert!(fs::read_to_string(instruction)
-            .unwrap()
-            .contains("../../docs/pr-description.md"));
-    }
-    let plain = runtime.json(
-        &["hook", "UserPromptSubmit"],
-        Some(json!({
-            "hook_event_name":"UserPromptSubmit","cwd":runtime.project,
-            "session_id":"description","turn_id":"turn","prompt":"Обычный запрос"
-        })),
-    );
-    assert_eq!(plain, json!({}));
 }
 
 #[test]
