@@ -1,6 +1,7 @@
 """Изолированный корневой запуск через Codex App Server (stdio, JSON-RPC)."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 import contextlib
 from datetime import datetime, timedelta, timezone
 import json
@@ -33,6 +34,17 @@ def delegations(result: dict) -> list[dict]:
     return activities
 
 
+def participants(trace: dict) -> set[str | None]:
+    """Счётчик не доказывает участие. None означает участника без известного ID."""
+    threads = {trace.get("thread_id"), *(trace.get("agent_threads") or {}),
+               *(trace.get("runtime_tools") or {}).get("model_threads", ())}
+    threads.update(entry.get("threadId") for entry in trace.get("items", ()))
+    for event in delegations(trace):
+        if event.get("kind") == "started" or event.get("tool") in {"spawnAgent", "spawn_agent"}:
+            threads.update(event.get("receiverThreadIds") or [event.get("agentThreadId")])
+    return {thread if thread else None for thread in threads}
+
+
 def agent_settings(thread: dict) -> dict:
     return {key: thread[key] for key in ("id", "model", "reasoningEffort", "cwd") if key in thread}
 
@@ -40,6 +52,7 @@ def agent_settings(thread: dict) -> dict:
 def environment(home: Path, *, isolated_user: bool = False) -> dict[str, str]:
     # Не передавать исполняемому решению ключи сервисов из окружения разработчика.
     keep = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
+            "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432",
             "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "LANG", "LC_ALL"}
     env = {k: v for k, v in os.environ.items() if k.upper() in keep}
     env.update(CODEX_HOME=str(home), PYTHONIOENCODING="utf-8", NO_COLOR="1")
@@ -56,9 +69,37 @@ def toml_string(value: str | Path) -> str:
     return json.dumps(str(value), ensure_ascii=False)
 
 
-def profile(home: Path, workspace: Path, readonly: list[Path] = (), executable: str | None = None,
-            editable: bool = True, *, hooks: bool = False, project_docs: bool = False) -> None:
+def plugin_resources(root: Path) -> list[Path]:
+    """Сценарии и эталонные решения из исходного дерева недоступны исполнителю."""
+    return [root / name for name in ("skills", "bin", "launchers", "docs/skills.md", "docs/pr-description.md",
+                                      ".github/PULL_REQUEST_TEMPLATE.md") if (root / name).exists()]
+
+
+def install_plugin(codex: str, home: Path, workspace: Path, package: Path) -> Path:
+    def run(*args):
+        return subprocess.check_output([codex, "plugin", *args], cwd=workspace,
+                                       env=environment(home, isolated_user=True), stdin=subprocess.DEVNULL,
+                                       encoding="utf-8", timeout=60)
+    run("marketplace", "add", package)
+    root = Path(json.loads(run("add", "fstack@fstack", "--json"))["installedPath"]).resolve()
+    if not root.is_relative_to(home.resolve()):
+        raise ClientError("Плагин установлен за пределами временного профиля")
+    return root
+
+
+def profile(home: Path, workspace: Path, readonly: Sequence[Path] = (), executable: str | None = None,
+            editable: bool = True, *, hooks: bool = False, project_docs: bool = False, agents: bool = True,
+            plugin: Path | None = None) -> Path | None:
     home.mkdir(parents=True, exist_ok=False)
+    config = home / "config.toml"
+    installed = None
+    plugin_config = ""
+    if plugin:
+        if not executable:
+            raise ValueError("Для установки плагина нужен Codex")
+        installed = install_plugin(executable, home, workspace, plugin)
+        plugin_config = config.read_text(encoding="utf-8")
+        readonly = [*readonly, *plugin_resources(installed)]
     scratch = workspace.with_name(workspace.name + "-scratch")
     scratch.mkdir(exist_ok=True)
     if executable:
@@ -69,7 +110,7 @@ def profile(home: Path, workspace: Path, readonly: list[Path] = (), executable: 
         readonly = [*readonly, *(path for path in helpers if path.is_file())]
     roots = "\n".join(f'{toml_string(p.resolve())} = "read"' for p in readonly)
     scratch_path = toml_string(scratch)
-    (home / "config.toml").write_text(f'''approval_policy = "never"
+    config.write_text(f'''approval_policy = "never"
 default_permissions = "fstack-eval"
 web_search = "disabled"
 project_doc_max_bytes = {32768 if project_docs else 0}
@@ -79,8 +120,8 @@ cli_auth_credentials_store = "file"
 apps = false
 hooks = {str(hooks).lower()}
 memory_tool = false
-multi_agent = true
-multi_agent_v2 = true
+multi_agent = {str(agents).lower()}
+multi_agent_v2 = {str(agents).lower()}
 
 [shell_environment_policy]
 inherit = "core"
@@ -101,7 +142,11 @@ XDG_CACHE_HOME = {scratch_path}
 
 [permissions.fstack-eval.network]
 enabled = false
-''', encoding="utf-8")
+
+{plugin_config}''', encoding="utf-8")
+    if installed and hooks:
+        trust_fixture_hooks(executable, home, workspace)
+    return installed
 
 
 @contextlib.contextmanager
@@ -224,12 +269,11 @@ def trust_fixture_hooks(codex: str, home: Path, project: Path) -> dict[str, list
     finally:
         server.close()
     hooks = [hook for group in groups for hook in group["hooks"] if hook.get("pluginId") == "fstack@fstack"]
-    if not hooks:
-        raise ClientError("Codex не обнаружил хуки установленного fstack")
+    if not hooks or any(hook["trustStatus"] != "untrusted" or hook["enabled"] is not True for hook in hooks):
+        raise ClientError("Нужны включённые хуки установленного fstack без предварительного доверия")
     expected: dict[str, list[str]] = {}
     with (home / "config.toml").open("a", encoding="utf-8") as stream:
         for hook in hooks:
-            assert hook["trustStatus"] == "untrusted" and hook["enabled"] is True, hook
             expected.setdefault(hook["eventName"], []).append("untrusted")
             declaration, separator, content = hook["currentHash"].partition("/")
             stream.write(f'\n[hooks.state.{toml_string(hook["key"])}]\ntrusted_hash = {toml_string(declaration)}\n')
@@ -346,6 +390,14 @@ def runtime_tool_trace(executable: str, home: Path, workspace: Path, root: Path,
     return trace
 
 
+def final_answer(result: dict) -> str:
+    messages = [entry["item"] for entry in result["items"] if entry["threadId"] == result["thread_id"]
+                and entry["item"]["type"] == "agentMessage"]
+    finals = [item for item in messages if item.get("phase") == "final_answer"]
+    finals = finals or [item for item in messages if item.get("phase") is None]
+    return finals[-1]["text"] if finals else ""
+
+
 def run(executable: str, home: Path, workspace: Path, prompt: str, instructions: str,
         model: str, effort: str, timeout: int, *, capture_routing: bool = False,
         trace_root: Path | None = None) -> dict:
@@ -360,7 +412,7 @@ def run(executable: str, home: Path, workspace: Path, prompt: str, instructions:
     ))))
     result = {"status": "environment_error", "requested_model": model, "requested_effort": effort,
               "usage": {}, "reroutes": [], "items": [], "errors": [], "final": ""}
-    server = Server(executable, home, workspace, trace_root=trace_root)
+    server = Server(executable, home, workspace, isolated_user=capture_routing, trace_root=trace_root)
     thread_id = turn_id = None
     try:
         result["client"] = server.initialize(deadline)
@@ -397,11 +449,7 @@ def run(executable: str, home: Path, workspace: Path, prompt: str, instructions:
                 break
         if any(r.get("threadId") == thread_id and r.get("turnId") == turn_id for r in result["reroutes"]):
             result["status"] = "model_mismatch"
-        messages = [x["item"] for x in result["items"] if x["threadId"] == thread_id
-                    and x["item"]["type"] == "agentMessage"]
-        finals = [m for m in messages if m.get("phase") == "final_answer"]
-        finals = finals or [m for m in messages if m.get("phase") is None]
-        result["final"] = finals[-1]["text"] if finals else ""
+        result["final"] = final_answer(result)
         agent_ids = {x["item"]["agentThreadId"] for x in result["items"]
                      if x["item"]["type"] == "subAgentActivity" and x["item"].get("kind") == "started"}
         for agent_id in sorted(agent_ids):

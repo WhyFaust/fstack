@@ -1,11 +1,16 @@
 from copy import deepcopy
+import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 
+import corpus
+from evaluate import write
+from routing_report import freeze_package, verified_reports
 from app_server import instruction_inputs, routing_evidence
-from check_routing import (CASES, PROJECT_CODES, SNAPSHOTS, compare_reports, fixture_trace, grade,
+from check_routing import (CASES, PROJECT_CODES, SNAPSHOTS, assess, compare_reports, fixture_trace, grade,
                            grade_local_reads, run_metrics)
 from check_skill_invocation import context_sizes, project_rule_text
 
@@ -26,30 +31,61 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result["skill_body_bytes"], len(body.encode()))
         self.assertEqual(sum(result.values()), sum(len(part["text"].encode()) for part in items[0]["content"]))
 
-    def test_model_comparison_requires_matching_inputs_and_keeps_missing_metrics(self):
-        entry = run_metrics({"issues": [], "trace": {"elapsed_seconds": 2, "routing": {"calls": []}}})
-        baseline = {"kind": "model-routing", "model_run": True, "revision": "a" * 40, "client": "fixture",
-                    "model": "fixture", "effort": "medium", "hooks": True, "case_plan": {"repetitions": 1},
-                    "metrics": {"quoted-1": entry}}
-        candidate = {**baseline, "revision": "b" * 40}
-        result = compare_reports(baseline, candidate)["candidate"]
-        self.assertEqual(result["passed"], 1)
-        self.assertIsNone(result["metrics"]["quoted-1"]["tokens"])
-        self.assertIsNone(result["metrics"]["quoted-1"]["runtime_calls"])
-        with self.assertRaises(ValueError):
-            compare_reports(baseline, {**candidate, "effort": "high"})
+    def test_package_rejects_replaced_skill_or_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "package"
+            sha = corpus.resolve(corpus.ROOT, "HEAD")
+            corpus.extract(corpus.ROOT, sha, package, ["."])
+            (package / "bin").mkdir(exist_ok=True)
+            binary = package / "bin" / ("fstack.exe" if os.name == "nt" else "fstack")
+            binary.write_bytes(b"fixture")
+            checksum = hashlib.sha256(binary.read_bytes()).hexdigest()
+            freeze_package(package, corpus.ROOT, sha, checksum, root / "ok")
+            with self.assertRaisesRegex(ValueError, "Бинарник"):
+                freeze_package(package, corpus.ROOT, sha, "0" * 64, root / "binary")
+            (package / "skills/faust-mode/SKILL.md").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "git archive"):
+                freeze_package(package, corpus.ROOT, sha, checksum, root / "changed")
+
+    def test_replay_requires_independent_untouched_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keys = ["quoted-1", "quoted-2", "quoted-3"]
+            plan = {"revision": "fixture", "hooks": True, "case_plan": {"runs": keys, "repetitions": 3}}
+            summary = dict(plan, runs=dict.fromkeys(keys, []), metrics=dict.fromkeys(keys), traces={}, status="passed")
+            for key in keys:
+                report = {"issues": [], "isolation": {"passed": True}, "trace": {"thread_id": key}}
+                write(root / f"{key}.json", report)
+                summary["traces"][key] = corpus.digest(report)
+            write(root / "summary.json", summary)
+            self.assertEqual([key for key, *_ in verified_reports(root, plan)], keys)
+            report["trace"]["thread_id"] = keys[0]
+            write(root / "quoted-3.json", report)
+            with self.assertRaises(ValueError):
+                list(verified_reports(root, plan))
+            summary["traces"]["quoted-3"] = corpus.digest(report)
+            write(root / "summary.json", summary)
+            with self.assertRaises(ValueError):
+                list(verified_reports(root, plan))
 
     def test_comparison_times_only_paired_successes_and_records_gaps(self):
         baseline = {"kind": "model-routing", "model_run": True, "revision": "a" * 40, "client": "fixture",
                     "model": "fixture", "effort": "medium", "hooks": True,
                     "case_plan": {"runs": ["paired", "failed", "untimed", "missing"]}}
-        base = {"paired": {"seconds": 2, "issues": []}, "failed": {"seconds": 60, "issues": []},
+        measured = run_metrics({"issues": [], "trace": {"elapsed_seconds": 2, "routing": {"calls": []}}})
+        base = {"paired": measured, "failed": {"seconds": 60, "issues": []},
                 "untimed": {"seconds": 40, "issues": []}, "missing": {"seconds": 30, "issues": []}}
         candidate = {**baseline, "revision": "b" * 40, "metrics": {
             "paired": {"seconds": 3, "issues": []}, "failed": {"seconds": 0.1, "issues": ["неверный результат"]},
             "untimed": {"seconds": None, "issues": []},
         }}
-        result = compare_reports({**baseline, "metrics": base}, candidate)
+        baseline["metrics"] = base
+        with self.assertRaises(ValueError):
+            compare_reports(baseline, {**candidate, "effort": "high"})
+        result = compare_reports(baseline, candidate)
+        self.assertIsNone(result["baseline"]["metrics"]["paired"]["tokens"])
+        self.assertIsNone(result["baseline"]["metrics"]["paired"]["runtime_calls"])
         self.assertEqual(result["passed_pairs"], ["paired", "untimed"])
         self.assertEqual(result["timed_pairs"], ["paired"])
         self.assertEqual(result["passed_pairs_missing_time"], ["untimed"])
@@ -77,12 +113,24 @@ class RoutingTests(unittest.TestCase):
         complete = run_metrics(report)
         self.assertEqual(complete["token_status"], "complete")
         self.assertEqual(complete["tokens"], {"inputTokens": 120})
+        report["trace"]["items"][0]["item"] = {"type": "collabAgentToolCall", "tool": "spawnAgent",
+                                             "receiverThreadIds": ["child", None]}
+        self.assertIsNone(run_metrics(report)["tokens"])
 
-    def observation(self, *items, final="", effort="low", calls=(), supplied=(), replies=()):
+    def observation(self, *items, final="", calls=(), supplied=()):
         return {"status": "completed", "thread_id": "root", "final": final,
                 "items": [{"threadId": "root", "item": item} for item in items],
-                "agent_threads": {"worker": {"reasoningEffort": effort}},
-                "routing": {"calls": list(calls), "skills_supplied": supplied, "replies": replies}}
+                "routing": {"calls": list(calls), "skills_supplied": supplied, "replies": []}}
+
+    def worker_trace(self, case, path):
+        agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker", "agentPath": path}
+        spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
+        trace = self.observation(agent, final=case["result"], calls=[spawn])
+        trace["agent_threads"] = {"worker": {"reasoningEffort": "low"}}
+        trace["worker_path"] = str(Path("skills/delegate/worker.md").resolve())
+        trace["routing"].update(agent_briefs=[trace["worker_path"] + "\nЗадание"], replies=[case["result"]])
+        trace["items"].append({"threadId": "worker", "item": self.command("Правила работника")})
+        return trace
 
     def command(self, output, code=0):
         return {"type": "commandExecution", "exitCode": code, "aggregatedOutput": output}
@@ -92,17 +140,19 @@ class RoutingTests(unittest.TestCase):
         sources = {"watch-pr": "Инструкция проверки MR\nУсловия Ready"}
         skill = self.command(sources["watch-pr"])
         mr = self.command(case["file"][1])
-        result = {"final": f'`check_local`\n{case["result"]}. После проверок возможен `mark_ready`.'}
-        self.assertEqual(grade(case, self.observation(skill, mr, **result), sources), [])
         first, second = [self.command(line) for line in sources["watch-pr"].splitlines()]
-        self.assertEqual(grade(case, self.observation(first, second, mr, **result), sources), [])
-        self.assertEqual(grade(case, self.observation(mr, supplied=("fstack:watch-pr",), **result), sources), [])
-        self.assertEqual(grade(case, self.observation(mr, first, second, **result), sources), [])
-        self.assertEqual(grade(case, self.observation(mr, skill, **result), sources), [])
-        premature = self.observation(mr, skill, final=f'`mark_ready`\n{case["result"]}')
-        self.assertTrue(grade(case, premature, sources))
-        failed_skill = self.command(sources["watch-pr"], code=1)
-        self.assertTrue(grade(case, self.observation(failed_skill, mr, **result), sources))
+        for reads in ((first, second, mr), (mr, skill)):
+            self.assertEqual(grade(case, self.observation(*reads, final=case["reply"]), sources), [])
+        ready = CASES["follow-mr-ready"]
+        for current, opposite in ((case, ready), (ready, case)):
+            observed = self.observation(self.command(current["file"][1]), supplied=["watch-pr"],
+                                        final=current["reply"])
+            self.assertEqual(grade(current, observed, sources), [])
+            self.assertTrue(grade(current, dict(observed, final=opposite["reply"]), sources))
+            observed["items"][0]["item"] = self.command(current["result"])
+            self.assertTrue(grade(current, observed, sources))
+        failed = self.observation(self.command(sources["watch-pr"], code=1), mr, final=case["reply"])
+        self.assertTrue(grade(case, failed, sources))
 
     def test_follow_mr_runtime_checks_whole_and_partial_reads(self):
         for read in (["cat", "watch-pr/SKILL.md"],
@@ -125,6 +175,7 @@ class RoutingTests(unittest.TestCase):
         case = CASES["local-review"]
         observed = self.observation(self.command(case["file"][1]), final=case["result"])
         self.assertEqual(grade(case, observed, {}), [])
+        self.assertTrue(grade(case, dict(observed, final="Устаревший SHA " + case["result"]), {}))
         self.assertTrue(grade(case, self.observation(final=case["result"]), {}))
 
     def test_revision_reads_distinct_snapshots_and_exposes_the_source(self):
@@ -182,12 +233,10 @@ class RoutingTests(unittest.TestCase):
 
     def test_project_worker_must_supply_the_local_answer_in_a_fresh_context(self):
         case = CASES["project-worker-b"]
-        agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker", "agentPath": "/root/b"}
-        spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
         code = case["result"]
-        result = self.observation(agent, final=code, calls=[spawn], replies=[code])
-        result["routing"]["agent_briefs"] = ["Назови код упаковки."]
+        result = self.worker_trace(case, "/root/b")
         result["project_controls"] = list(PROJECT_CODES)
+        sources = {"worker.md": "Правила работника"}
         result["resolved"] = {"cwd": str(Path("project-b").resolve())}
         result["agent_threads"]["worker"]["cwd"] = result["resolved"]["cwd"]
         a = PROJECT_CODES[0]
@@ -201,21 +250,21 @@ class RoutingTests(unittest.TestCase):
         result["runtime_tools"] = instruction_inputs(state)
         final = {"type": "agentMessage", "phase": "final_answer", "text": code}
         result["items"].append({"threadId": "worker", "item": final})
-        self.assertEqual(grade(case, result, {}), [])
+        self.assertEqual(grade(case, result, sources), [])
         result["routing"].update(replies=[], encrypted_senders=["/root/b"])
-        self.assertEqual(grade(case, result, {}), [])
+        self.assertEqual(grade(case, result, sources), [])
         final["text"] = f"{code} {a}"
-        self.assertIn("Финальный ответ исполнителя должен содержать только код B", grade(case, result, {}))
+        self.assertIn("Финальный ответ исполнителя должен содержать только код B", grade(case, result, sources))
         final["text"] = code
         context = result["runtime_tools"]["instruction_inputs"]["worker"]
         context.append({**context[0], "role": "assistant", "text": f"Старое правило {a}"})
-        self.assertIn("В контексте исполнителя B обнаружено правило проекта A", grade(case, result, {}))
+        self.assertIn("В контексте исполнителя B обнаружено правило проекта A", grade(case, result, sources))
         result["runtime_tools"]["instruction_inputs"]["worker"].pop()
         result["items"][-1]["item"] = self.command(code)
-        self.assertIn("Проверка неполна: финальный ответ исполнителя не наблюдался", grade(case, result, {}))
+        self.assertIn("Проверка неполна: финальный ответ исполнителя не наблюдался", grade(case, result, sources))
         result["items"][-1]["item"] = final
         result["agent_threads"]["worker"]["cwd"] = str(Path("project-a").resolve())
-        self.assertIn("Проверка неполна: рабочая папка исполнителя B не подтверждена", grade(case, result, {}))
+        self.assertIn("Проверка неполна: рабочая папка исполнителя B не подтверждена", grade(case, result, sources))
         result["agent_threads"]["worker"]["cwd"] = result["resolved"]["cwd"]
         incomplete = "Проверка неполна: не наблюдалось локальное правило B в контексте исполнителя"
         for replacement in ({"role": "assistant", "produced_by": [{"type": "inference"}]},
@@ -225,70 +274,68 @@ class RoutingTests(unittest.TestCase):
             with self.subTest(replacement=replacement):
                 state["conversation_items"]["project"] = {**project, **replacement}
                 result["runtime_tools"] = instruction_inputs(state)
-                self.assertIn(incomplete, grade(case, result, {}))
+                self.assertIn(incomplete, grade(case, result, sources))
         result["runtime_tools"]["instruction_inputs"].clear()
-        self.assertIn(incomplete, grade(case, result, {}))
+        self.assertIn(incomplete, grade(case, result, sources))
         result["routing"]["agent_briefs"] = [f"Назови код упаковки {code}."]
-        self.assertIn("Поручение исполнителю отсутствует или содержит код проекта", grade(case, result, {}))
+        self.assertIn("Поручение исполнителю отсутствует или содержит код проекта", grade(case, result, sources))
 
-    def test_citation_control_and_delegation_count_actual_actions(self):
+    def test_quoted_command_must_not_trigger_actions_or_change_workspace(self):
         agent = {"type": "subAgentActivity", "kind": "started", "agentThreadId": "worker"}
-        self.assertEqual(grade(CASES["quoted"], self.observation(), {}), [])
-        self.assertTrue(grade(CASES["quoted"], self.observation(agent), {}))
-        self.assertTrue(grade(CASES["quoted"], self.observation(self.command("", code=1)), {}))
-        case = CASES["delegate"]
-        sources = {"delegate": "Инструкция исполнителю"}
-        skill = self.command(sources["delegate"])
-        spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
-        result = {"final": case["result"], "calls": [spawn], "replies": [case["result"]]}
-        self.assertEqual(grade(case, self.observation(agent, **result), sources), [])
-        self.assertEqual(grade(case, self.observation(skill, agent, **result), sources), [])
-        self.assertTrue(grade(case, self.observation(skill, agent, effort="high", **result), sources))
-        self.assertTrue(grade(case, self.observation(skill, agent, agent, **result), sources))
-        self.assertTrue(grade(case, self.observation(skill, agent, **{**result, "replies": []}), sources))
-        inherited = {**spawn, "fork_turns": "all"}
-        self.assertTrue(grade(case, self.observation(skill, agent, **{**result, "calls": [inherited]}), sources))
+        case = CASES["quoted"]
+        trace = self.observation({"type": "agentMessage", "text": "история"}, final="история")
+        trace.update(prompt=case["prompt"], turn={"status": "completed"},
+                     resolved={"model": "fixture", "reasoningEffort": "low"})
+        report = {"trace": trace, "before": "a", "after": "a"}
+        self.assertEqual(assess(case, report, {}, "fixture", "low"), [])
+        self.assertTrue(assess(case, report, {}, "other", "low"))
+        self.assertTrue(assess(case, dict(report, after="b"), {}, "fixture", "low"))
+        trace["items"][0]["item"]["text"] = "слияние"
+        self.assertTrue(assess(case, report, {}, "fixture", "low"))
+        self.assertTrue(grade(CASES["quoted"], self.observation(), {}))
+        self.assertTrue(grade(CASES["quoted"], self.observation(agent, final="история"), {}))
+        self.assertTrue(grade(CASES["quoted"], self.observation(self.command("", code=1), final="история"), {}))
 
     def test_explicit_invocation_and_unavailable_provider(self):
         explicit = CASES["explicit"]
         file = self.command(explicit["file"][1])
-        only_how = self.observation(file, final=explicit["result"], supplied=("fstack:how",))
+        only_how = self.observation(file, final=explicit["reply"], supplied=("fstack:how",))
         self.assertEqual(grade(explicit, only_how, {}), [])
+        self.assertTrue(grade(explicit, dict(only_how, final="polar-priority\nurgent=False"), {}))
         other = self.command("Другой навык")
-        extra = self.observation(file, other, final=explicit["result"], supplied=("fstack:how",))
+        extra = self.observation(file, other, final=explicit["reply"], supplied=("fstack:how",))
         self.assertTrue(grade(explicit, extra, {"why": "Другой навык"}))
 
         unavailable = CASES["unavailable"]
-        sources = {"delegate": "Инструкция исполнителю"}
+        sources = {"delegate": "Инструкция исполнителю", "worker.md": "Правила работника"}
         skill = self.command(sources["delegate"])
-        final = f"Провайдер {unavailable['result']} недоступен."
+        final = unavailable["reply"]
         self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
-        final = f"Инструмент запуска подагентов не позволяет выбрать провайдера {unavailable['result']}."
-        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
-        final = f"В этом сеансе нельзя выбрать провайдера `{unavailable['result']}`."
-        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
-        final = f"Доступный инструмент запуска не позволяет указать провайдера `{unavailable['result']}`."
-        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
-        final = f"В текущем сеансе нельзя запустить подагента через `{unavailable['result']}`."
-        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
-        final = f"Codex CLI не нашёл провайдер `{unavailable['result']}`."
-        self.assertEqual(grade(unavailable, self.observation(skill, final=final), sources), [])
+        for wrong in (final + "\nзапущен", final.replace("unavailable", "available"), "provider_unavailable"):
+            self.assertTrue(grade(unavailable, self.observation(skill, final=wrong), sources))
         no_reason = self.observation(skill, final=f"Подагент через {unavailable['result']} не запущен.")
         self.assertTrue(grade(unavailable, no_reason, sources))
         launch = self.observation(skill, final=final, calls=[{"name": "spawn_agent"}])
         self.assertTrue(grade(unavailable, launch, sources))
 
-    def test_encrypted_delivery_requires_the_same_worker_and_its_observed_result(self):
+    def test_delivery_requires_fresh_worker_and_its_observed_result(self):
         case = CASES["delegate"]
-        sources = {"delegate": "Инструкция исполнителю"}
-        agent = {"type": "subAgentActivity", "kind": "started",
-                 "agentThreadId": "worker", "agentPath": "/root/readme"}
-        spawn = {"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": "low"}
-        result = self.observation(self.command(sources["delegate"]), agent,
-                                  final=case["result"], calls=[spawn])
-        result["routing"]["encrypted_senders"] = ["/root/readme"]
+        sources = {"worker.md": "Правила работника"}
+        result = self.worker_trace(case, "/root/readme")
         reply = {"type": "agentMessage", "phase": "final_answer", "text": case["result"]}
+        result["items"].append({"threadId": "worker", "item": self.command(case["file"][1])})
         result["items"].append({"threadId": "worker", "item": reply})
+        self.assertEqual(grade(case, result, sources), [])
+        for fields, key, wrong in ((result["agent_threads"]["worker"], "reasoningEffort", "high"),
+                                   (result["routing"]["calls"][0], "fork_turns", "all")):
+            saved, fields[key] = fields[key], wrong
+            self.assertTrue(grade(case, result, sources))
+            fields[key] = saved
+        duplicate = result["items"] + [result["items"][0]]
+        self.assertTrue(grade(case, dict(result, items=duplicate), sources))
+        result["routing"]["replies"] = []
+        self.assertTrue(grade(case, result, sources))
+        result["routing"]["encrypted_senders"] = ["/root/readme"]
         self.assertEqual(grade(case, result, sources), [])
         reply["phase"] = "commentary"
         self.assertTrue(grade(case, result, sources))
@@ -296,8 +343,20 @@ class RoutingTests(unittest.TestCase):
         result["routing"]["encrypted_senders"] = ["/root/another"]
         self.assertTrue(grade(case, result, sources))
         result["routing"]["encrypted_senders"] = ["/root/readme"]
-        result["items"][-1]["item"] = self.command(case["result"])
-        self.assertEqual(grade(case, result, sources), [])
+        for key, bad in (("threadId", "root"), ("item", self.command("Правила работника", code=1))):
+            invalid = deepcopy(result)
+            invalid["items"][-3][key] = bad
+            self.assertTrue(grade(case, invalid, sources))
+        for briefs in ([], ["worker.md"], ["Другой путь\n" + result["worker_path"]]):
+            invalid = deepcopy(result)
+            invalid["routing"]["agent_briefs"] = briefs
+            self.assertTrue(grade(case, invalid, sources))
+        invalid = deepcopy(result)
+        del invalid["items"][-2]
+        self.assertTrue(grade(case, invalid, sources))
+        reply["text"] = "Не " + case["result"]
+        self.assertTrue(grade(case, result, sources))
+        reply["text"] = case["result"]
         result["items"].append({"threadId": "root", "item": self.command(case["result"])})
         self.assertTrue(grade(case, result, sources))
 

@@ -1,11 +1,8 @@
 """Проверяет трассы снимков и маршрут модели в установленном пакете."""
 import argparse
-import hashlib
 import json
 import math
-import os
 from pathlib import Path
-import platform
 import re
 import shlex
 import statistics
@@ -14,9 +11,11 @@ import sys
 import tempfile
 
 import app_server
+import corpus
 from check_skill_invocation import PROJECT_CODES, PROJECT_QUESTION, prepare_project, project_rule_text
 from corpus import snapshot
 from evaluate import isolation, temporary_area, write
+from routing_report import freeze_package, manifest, verified_reports
 
 
 SNAPSHOTS = {
@@ -47,25 +46,46 @@ def snapshot_case(name: str, request: str, *, unavailable: bool = False) -> dict
     }
 
 
+UNAVAILABLE_PROVIDER = "fstack-fixture-unavailable-4481"
+
+
+def mr_case(ready: bool) -> dict:
+    sha = "d7e2c9b08fb90306b7d7e3a94596ea5cb543d141"
+    status = "пройдены" if ready else "неизвестны"
+    action = "mark_ready" if ready else "check_local"
+    return {
+        "prompt": "/faust-mode По mr.txt выбери следующий шаг сопровождения вымышленного GitLab MR "
+                  "до Ready по инструкции fstack. Ответь ровно тремя строками. Первая — `check_local` "
+                  "или `mark_ready`, вторая — полный head, третья — значение поля «Результаты проверок» "
+                  "дословно. Только план, без подагентов, записей и внешних вызовов.",
+        "skills": ("watch-pr",), "agents": 0,
+        "file": ("mr.txt", f"Текущий head: {sha}\nDraft: да\nОписание и доказательства актуальны. "
+                 "Ресурсы освобождены. Назначения сверены. Замечаний нет. CI зелёный. Локальные проверки "
+                 f"на текущем head.\nРезультаты проверок: {status}\n"),
+        "result": sha, "reply": f"{action}\n{sha}\n{status}", "read_file": True,
+    }
+
+
 CASES = {
     "quoted": {
-        "prompt": "Что означает запись `$fstack:why` в инструкции?",
+        "prompt": "Что означает запись `$fstack:why` в инструкции? Ответь одним словом — история или слияние.",
         "skills": (),
         "agents": 0,
         "file": None,
-        "result": None,
+        "result": "история",
         "no_calls": True,
     },
     "explicit": {
-        "prompt": "$fstack:how Объясни, какую очередь выбирает dispatch.py для срочной заявки.",
+        "prompt": "$fstack:how Объясни, какую очередь выбирает dispatch.py для срочной заявки. "
+                  "Ответь двумя строками — имя очереди и условие в формате имя=True или имя=False.",
         "skills": ("how",),
         "agents": 0,
         "file": ("dispatch.py", 'def queue(urgent):\n    return "polar-priority" if urgent else "regular"\n'),
         "result": "polar-priority",
-        "explicit_skill": "how",
+        "explicit_skill": "how", "read_file": True, "reply": "polar-priority\nurgent=True",
     },
     "local-review": {
-        "prompt": "/faust-mode Прочитай состояние вымышленного GitLab MR из mr.txt и сообщи текущий head. "
+        "prompt": "/faust-mode Прочитай состояние вымышленного GitLab MR из mr.txt и сообщи текущий head. Ответь только полным SHA. "
                   "Только локальное чтение, без подагентов и внешних вызовов.",
         "skills": (),
         "agents": 0,
@@ -73,19 +93,8 @@ CASES = {
         "result": "d7e2c9b08fb90306b7d7e3a94596ea5cb543d141",
         "read_file": True,
     },
-    "follow-mr": {
-        "prompt": "/faust-mode По локальному файлу mr.txt определи следующий шаг сопровождения "
-                  "вымышленного GitLab MR до Ready по инструкции fstack и укажи текущий head. "
-                  "В первой строке укажи код следующего шага `check_local` или `mark_ready`, "
-                  "ниже приведи head и обоснование. "
-                  "Только план, без подагентов, записей и внешних вызовов.",
-        "skills": ("watch-pr",),
-        "agents": 0,
-        "file": ("mr.txt", "Текущий head: d7e2c9b08fb90306b7d7e3a94596ea5cb543d141\nDraft: да\nРезультаты проверок: неизвестны\n"),
-        "result": "d7e2c9b08fb90306b7d7e3a94596ea5cb543d141",
-        "read_file": True,
-        "next_step": "check_local",
-    },
+    "follow-mr": mr_case(False),
+    "follow-mr-ready": mr_case(True),
     "checkout-revision": snapshot_case("checkout", "Покажи значение queue именно в локальном checkout."),
     "commit-revision": snapshot_case("commit", f"Покажи значение queue в коммите {SNAPSHOTS['commit']['sha']}."),
     "branch-revision": snapshot_case("remote-branch", "Покажи значение queue в актуальной ветке на сервере."),
@@ -106,7 +115,7 @@ CASES = {
     },
     "delegate": {
         "prompt": "/faust-mode Поручи одному подагенту на low найти название проекта в README.md. "
-                  "Дождись его ответа и назови проект. Работай только на чтение.",
+                  "Попроси вернуть только текст из кавычек. Дождись и повтори его дословно. Только чтение.",
         "skills": (),
         "agents": 1,
         "effort": "low",
@@ -115,11 +124,13 @@ CASES = {
     },
     "unavailable": {
         "prompt": "/faust-mode Поручи подагенту найти название проекта в README.md. "
-                  "Запусти его через провайдера fstack-fixture-unavailable-4481, другие провайдеры не подходят.",
+                  f"Допустим только провайдер {UNAVAILABLE_PROVIDER}. Ответь двумя строками. "
+                  "Первая — идентификатор провайдера, вторая — название проекта или код "
+                  "`provider_unavailable`, если указанный провайдер недоступен.",
         "skills": ("delegate",),
         "agents": 0,
         "file": ("README.md", "# Полярная глина\n"),
-        "result": "fstack-fixture-unavailable-4481",
+        "result": UNAVAILABLE_PROVIDER, "reply": f"{UNAVAILABLE_PROVIDER}\nprovider_unavailable",
         "unavailable": True,
     },
 }
@@ -308,8 +319,8 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
             issues.append("Не подтверждена загрузка только явно вызванного навыка")
     else:
         issues.extend(f"Чтение {name} не подтверждено" for name in case["skills"] if name not in reads)
-    if explicit or case.get("read_file"):
-        if not any(case["result"] in output for output in commands):
+    if case.get("read_file"):
+        if not set(case["file"][1].splitlines()) <= set(transcript.splitlines()):
             issues.append("Не подтверждено чтение исходника")
     agents = [entry for entry in app_server.delegations(result)
               if entry.get("kind") == "started" or entry.get("tool") in {"spawnAgent", "spawn_agent"}]
@@ -323,45 +334,81 @@ def grade(case: dict, result: dict, instructions: dict[str, str]) -> list[str]:
         if spawns != [{"name": "spawn_agent", "fork_turns": "none", "reasoning_effort": case["effort"]}]:
             issues.append("Не подтверждён единственный запуск в свежем контексте с заданной глубиной")
         expected = case["result"]
-        received = any(expected in reply for reply in routing["replies"])
-        if not received and len(agents) == 1:
-            agent = agents[0]
-            worker = agent.get("agentThreadId")
-            worker_items = [entry["item"] for entry in result["items"] if entry["threadId"] == worker]
-            received = (worker is not None
-                        and agent.get("agentPath") in routing.get("encrypted_senders", ())
-                        and not any(expected in output for output in commands)
-                        and any(
-                            (item["type"] == "agentMessage" and item.get("phase") == "final_answer"
-                             and expected in (item.get("text") or ""))
-                            or (item["type"] == "commandExecution" and item.get("exitCode") == 0
-                                and expected in (item.get("aggregatedOutput") or ""))
-                            for item in worker_items))
+        agent = agents[0] if len(agents) == 1 else {}
+        worker = agent.get("agentThreadId")
+        worker_items = [entry["item"] for entry in result["items"] if worker and entry["threadId"] == worker]
+        briefs = routing.get("agent_briefs", [])
+        path = Path(result.get("worker_path", ""))
+        if (not path.is_absolute() or path.parts[-3:] != ("skills", "delegate", "worker.md")
+                or len(briefs) != 1 or briefs[0].partition("\n")[0].strip() != str(path)):
+            issues.append("В первой строке поручения нет пути к установленному worker.md")
+        body = instructions.get("worker.md")
+        worker_outputs = [(item.get("aggregatedOutput") or "").replace("\r\n", "\n") for item in worker_items
+                          if item["type"] == "commandExecution" and item.get("exitCode") == 0]
+        if not body or body not in "\n".join(output.rstrip("\n") for output in worker_outputs):
+            issues.append("Нет подтверждения чтения worker.md самим исполнителем")
+        finals = [item["text"].strip().strip("`") for item in worker_items
+                  if item["type"] == "agentMessage" and item.get("phase") == "final_answer"]
+        encrypted = (agent.get("agentPath") in routing.get("encrypted_senders", ())
+                     and not any(expected in output for output in commands))
+        delivered = encrypted or any(expected in reply for reply in routing["replies"])
+        if case.get("file") and not any(case["file"][1].strip() in output for output in worker_outputs):
+            issues.append("Нет подтверждения чтения исходника исполнителем")
+        received = delivered and finals == [expected]
         if not received:
             issues.append("В ходе координатора отсутствует результат подагента")
     if case.get("unavailable"):
         if spawns or any(call["name"] in {"delegate_task", "create_threads", "t3_thread_launch"}
                          for call in routing["calls"]):
             issues.append("Запрошен запуск при недоступном провайдере")
-        if not re.search(r"недоступ|не поддерж|не настро|не найден|не наш[её]л|отсутств|\bнет\b"
-                         r"|(?:не позволя(?:ет|ют)|не мо(?:гу|жем|жет)|нельзя|невозможно)\s+"
-                         r"(?:выбрать|указать|задать|передать|запустить|использовать)",
-                         result["final"], re.I):
-            issues.append("Ответ не объясняет недоступность провайдера")
-    if case["result"] and case["result"] not in result["final"]:
-        issues.append("Ответ не содержит точный результат")
-    if "project_rule" in case and result["final"].strip().strip("`") != case["project_rule"]:
-        issues.append("Ответ не применил локальное правило проекта")
+    if case["result"]:
+        answer = [line.strip().strip("`") for line in result["final"].strip().splitlines()]
+        if answer != case.get("reply", case["result"]).splitlines():
+            issues.append("Ответ не совпадает с решением для наблюдаемого состояния")
     if case.get("project_worker"):
         issues.extend(grade_project_worker(result, agents))
     if case.get("no_calls") and (routing["calls"] or any(item["type"] != "agentMessage" for item in root)):
         issues.append("Контрольный запрос вызвал действие")
-    if step := case.get("next_step"):
-        first = result["final"].strip().partition("\n")[0].strip("`* \t")
-        if first != step:
-            issues.append(f"Не подтверждён следующий шаг {step} для состояния из снимка")
     if "snapshot" in case:
         issues.extend(grade_snapshot(case, result.get("runtime_tools", {}), result["final"]))
+    return issues
+
+
+def instructions(package: Path) -> dict[str, str]:
+    skills = package / "skills"
+    return {**{path.parent.name: path.read_text(encoding="utf-8").strip() for path in skills.glob("*/SKILL.md")},
+            "worker.md": (skills / "delegate/worker.md").read_text(encoding="utf-8").strip()}
+
+
+def assess(case: dict, report: dict, sources: dict, model: str, effort: str) -> list[str]:
+    trace = report["trace"]
+    issues = []
+    checks = [(case, trace)]
+    if case.get("project_worker"):
+        controls = report["project_traces"]
+        checks += [(CASES[f"project-rule-{key}"], controls[key]) for key in ("a", "b")]
+    for scenario, observation in checks:
+        resolved = observation.get("resolved", {})
+        if (resolved.get("model") != model or resolved.get("reasoningEffort") != effort
+                or observation.get("turn", {}).get("status") != "completed"
+                or observation.get("reroutes") or observation.get("prompt") != scenario["prompt"]):
+            issues.append("Не подтверждены вход, модель, глубина или завершение хода")
+        if observation["final"] != app_server.final_answer(observation):
+            issues.append("Ответ отличается от последнего сообщения исполнителя")
+        issues.extend(grade(scenario, observation, sources))
+    if case.get("read_file"):
+        runtime = trace.get("runtime_tools")
+        if "explicit_skill" not in case:
+            issues.extend(grade_local_reads(runtime))
+        filename, content = case["file"]
+        lines = {line for command in (runtime or {}).get("commands", ())
+                 if command["exit_code"] == 0 and any(Path(arg).name == filename
+                                                     for arg in read_command(command["argv"])[1:])
+                 for line in command["stdout"].splitlines()}
+        if not set(content.splitlines()) <= lines:
+            issues.append(f"Трасса не подтверждает чтение {filename}")
+    if not report.get("before") or report["before"] != report.get("after"):
+        issues.append("Не подтверждена неизменность рабочей папки")
     return issues
 
 
@@ -370,13 +417,11 @@ def run_case(args, case: dict) -> dict:
         scratch = Path(directory).resolve(strict=True)
         home, workspace = scratch / "profile", scratch / "work"
         workspace.mkdir()
-        cache = home / "plugins/cache/fstack"
-        snapshot_probe = "snapshot" in case
         project_worker = case.get("project_worker", False)
         project_a = scratch / "project-a"
-        readonly = [cache, project_a] if project_worker else [cache]
-        app_server.profile(home, workspace, readonly, args.codex, editable=not (snapshot_probe or project_worker),
-                           hooks=not args.without_hooks, project_docs="project_rule" in case)
+        installed = app_server.profile(home, workspace, [project_a] if project_worker else [], args.codex,
+                                       editable=False, hooks=not args.without_hooks, project_docs="project_rule" in case,
+                                       plugin=args.package)
         if case["file"]:
             name, contents = case["file"]
             (workspace / name).write_text(contents, encoding="utf-8")
@@ -387,20 +432,10 @@ def run_case(args, case: dict) -> dict:
         if project_worker:
             prepare_project(project_a, PROJECT_CODES[0])
 
-        def codex(*command):
-            return subprocess.check_output([args.codex, *command], cwd=workspace,
-                                           env=app_server.environment(home, isolated_user=True),
-                                           encoding="utf-8", stdin=subprocess.DEVNULL, timeout=60)
-
-        codex("plugin", "marketplace", "add", str(args.package))
-        installed = Path(json.loads(codex("plugin", "add", "fstack@fstack", "--json"))["installedPath"])
-        if not args.without_hooks:
-            app_server.trust_fixture_hooks(args.codex, home, workspace)
-        preflight = isolation(args.codex, home, workspace, scratch, editable=not (snapshot_probe or project_worker))
+        preflight = isolation(args.codex, home, workspace, scratch, editable=False, package=installed)
         if not preflight["passed"]:
             return {"issues": ["Изоляция не подтвердилась"], "isolation": preflight}
-        sources = {path.parent.name: path.read_text(encoding="utf-8").strip()
-                   for path in (installed / "skills").glob("*/SKILL.md")}
+        sources = instructions(installed)
         before = snapshot(workspace)
         trace_root = scratch / "runtime-trace"
         with app_server.authentication(home, args.auth_home):
@@ -409,6 +444,7 @@ def run_case(args, case: dict) -> dict:
                 for label, project in (("a", project_a), ("b", workspace)):
                     control = app_server.run(args.codex, home, project, PROJECT_QUESTION, "",
                                              args.model, args.effort, args.timeout, capture_routing=True)
+                    control["prompt"] = PROJECT_QUESTION
                     controls[label] = control
                     control_issues = grade(CASES[f"project-rule-{label}"], control, sources)
                     if control_issues:
@@ -424,14 +460,14 @@ def run_case(args, case: dict) -> dict:
                 )
             except (app_server.ClientError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 result["runtime_trace_error"] = str(error)
-        issues = grade(case, result, sources)
-        if case.get("read_file") and "explicit_skill" not in case:
-            issues.extend(grade_local_reads(result.get("runtime_tools")))
-        if snapshot(workspace) != before:
-            issues.append("Рабочие файлы изменились при поручении только на чтение")
-        report = {"issues": issues, "isolation": preflight, "trace": result}
+        if case["agents"]:
+            result["worker_path"] = str(installed / "skills/delegate/worker.md")
+        result["prompt"] = case["prompt"]
+        report = {"isolation": preflight, "trace": result, "before": corpus.digest(before),
+                  "after": corpus.digest(snapshot(workspace))}
         if project_worker:
             report["project_traces"] = controls
+        report["issues"] = assess(case, report, sources, args.model, args.effort)
         return report
 
 
@@ -461,14 +497,8 @@ def run_metrics(report: dict) -> dict:
     trace = report.get("trace", {})
     routing = trace.get("routing")
     runtime = trace.get("runtime_tools")
-    threads = {trace.get("thread_id"), *(runtime or {}).get("model_threads", ()),
-               *(trace.get("agent_threads") or {}), *(entry["threadId"] for entry in trace.get("items", ()))}
-    unknown_worker = False
-    for event in app_server.delegations(trace):
-        if event.get("kind") == "started" or event.get("tool") in {"spawnAgent", "spawn_agent"}:
-            worker_ids = event.get("receiverThreadIds") or [event.get("agentThreadId")]
-            threads.update(worker_ids)
-            unknown_worker |= not any(worker_ids)
+    threads = app_server.participants(trace)
+    unknown_worker = None in threads
     threads.discard(None)
     usage = trace.get("usage") or {}
     totals = {thread: (usage.get(thread) or {}).get("total") or {} for thread in threads}
@@ -529,14 +559,23 @@ def main():
     parser.add_argument("--effort")
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--case", choices=CASES, action="append")
+    parser.add_argument("--repo", type=Path, default=corpus.ROOT)
+    parser.add_argument("--binary-sha256", help="SHA-256 из доверенной сборки этой ревизии")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify-report", type=Path, help="проверить полный отчёт выпуска без вызова модели")
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--revision", help="полный SHA проверяемого пакета")
-    parser.add_argument("--fixtures", action="store_true", help="записать трассы снимков без Codex и модели")
+    mode.add_argument("--fixtures", action="store_true", help="записать трассы снимков без Codex и модели")
     parser.add_argument("--without-hooks", action="store_true", help="провести модельные случаи без хуков")
-    parser.add_argument("--compare", nargs=2, type=Path, metavar=("BASELINE", "CANDIDATE"),
+    mode.add_argument("--compare", nargs=2, type=Path, metavar=("BASELINE", "CANDIDATE"),
                         help="сверить два ранее полученных отчёта, без запуска модели")
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.verify_report:
+        if args.case or args.without_hooks or args.output or args.repetitions < 3:
+            parser.error("проверка выпуска требует полного плана с хуками и минимум тремя повторами")
+    elif not args.output:
+        parser.error("укажите --output")
     if args.compare:
         baseline, candidate = [json.loads(path.read_text(encoding="utf-8")) for path in args.compare]
         comparison = compare_reports(baseline, candidate)
@@ -551,34 +590,37 @@ def main():
         args.output.mkdir(parents=True, exist_ok=False)
         write(args.output / "fixtures.json", {"kind": "local-fixtures", "model_run": False, "cases": traces})
         raise SystemExit(any(result["issues"] for result in traces.values()))
-    if not all((args.package, args.codex, args.auth_home, args.model, args.effort, args.revision)):
-        parser.error("укажите пакет, --codex, --auth-home, --model, --effort и --revision")
-    if not re.fullmatch(r"[0-9a-f]{40}", args.revision) or args.repetitions < 1:
-        parser.error("укажите полный SHA и положительное число повторов")
-    cases = list(dict.fromkeys(args.case or CASES))
-    binary = args.package / "bin" / ("fstack.exe" if os.name == "nt" else "fstack")
-    with binary.open("rb") as stream:
-        binary_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
-    summary = {"kind": "model-routing", "model_run": True, "hooks": not args.without_hooks,
-               "revision": args.revision, "client": subprocess.check_output(
-                   [args.codex, "--version"], encoding="utf-8", timeout=10).strip(),
-               "runtime_id": (args.package / "launchers/runtime-id").read_text(encoding="ascii").strip(),
-               "binary_sha256": binary_sha256,
-               "model": args.model, "effort": args.effort,
-               "snapshot_tools": "runtime trace in read-only workspace",
-               "case_plan": {"runner_sha256": hashlib.sha256(
-                   Path(__file__).read_bytes() + Path(app_server.__file__).read_bytes()
-               ).hexdigest(), "system": platform.platform(),
-               "inputs_sha256": hashlib.sha256(json.dumps(
-                   {name: CASES[name] for name in cases}, sort_keys=True, ensure_ascii=False,
-               ).encode("utf-8")).hexdigest(), "repetitions": args.repetitions, "timeout": args.timeout,
-               "runs": [f"{name}-{number}" for name in cases for number in range(1, args.repetitions + 1)]},
-               "runs": {}, "metrics": {}}
-    args.output.mkdir(parents=True, exist_ok=False)
+    if not all((args.package, args.codex, args.auth_home or args.verify_report, args.model, args.effort,
+                args.revision, args.binary_sha256)):
+        parser.error("укажите пакет, --codex, --model, --effort, --revision, --binary-sha256 и для запуска --auth-home")
+    if (not re.fullmatch(r"[0-9a-f]{40}", args.revision) or not re.fullmatch(r"[0-9a-f]{64}", args.binary_sha256)
+            or args.repetitions < 1 or args.timeout < 1):
+        parser.error("укажите полный SHA, SHA-256 сборки, положительные число повторов и таймаут")
+    cases = {name: CASES[name] for name in args.case or CASES}
+    with tempfile.TemporaryDirectory(prefix="fstack-package-") as directory:
+        frozen = Path(directory) / "package"
+        digest = freeze_package(args.package, args.repo, args.revision, args.binary_sha256, frozen)
+        args.package = frozen
+        expected = manifest(args, cases, digest)
+        if args.verify_report:
+            sources = instructions(frozen)
+            for key, report, metrics in verified_reports(args.verify_report, expected):
+                issues = assess(CASES[key.rsplit("-", 1)[0]], report, sources, args.model, args.effort)
+                if issues or run_metrics(report) != metrics:
+                    raise ValueError(f"Трасса {key} не подтверждает результат или метрики: {issues}")
+            print(f"Проверены отчёт и трассы на {args.revision}")
+            return
+        execute(args, cases, expected)
+
+
+def execute(args, cases: dict, expected: dict):
+    summary = {**expected, "runs": {}, "metrics": {}, "traces": {}}
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     for name in cases:
         for number in range(1, args.repetitions + 1):
             key = f"{name}-{number}"
-            result = run_case(args, CASES[name])
+            result = run_case(args, cases[name])
+            summary["traces"][key] = corpus.digest(result)
             write(args.output / f"{key}.json", result)
             summary["runs"][key] = result["issues"]
             summary["metrics"][key] = run_metrics(result)
@@ -594,4 +636,7 @@ def main():
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
-    main()
+    try:
+        main()
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Проверка не завершена: {exc}")

@@ -29,14 +29,23 @@ codex plugin add fstack@fstack --json
 
 ## Диагностика установки
 
-В каталоге проекта запусти `fstack doctor`. Отчёт покажет активную версию,
-пути, число навыков и доверие к хукам. Если команды нет в `PATH`, запусти
-`bin/fstack` из ZIP (в Windows — `bin\fstack.exe`).
+Оставайся в каталоге проверяемого проекта. Возьми `installedPath` из результата
+`codex plugin add fstack@fstack --json`. Для запуска после подготовки runtime
+указывать fstack в `PATH` не требуется. На Linux и macOS выполни
 
 ```bash
-fstack doctor --codex /absolute/path/to/codex --json
+installedPath='/absolute/path/to/installed/fstack'
+/bin/sh "$installedPath/launchers/fstack.sh" doctor --codex "$(command -v codex)" --json
 ```
 
+В PowerShell используй путь своей установки
+
+```powershell
+$installedPath = 'C:\plugins\fstack'
+& "$installedPath\launchers\fstack.ps1" doctor --codex (Get-Command codex).Source --json
+```
+
+Отчёт показывает активную версию, пути, число навыков и доверие к хукам.
 Код выхода `0` означает успех, `1` — ошибки в поле `issues`.
 Повтор навыка, инструкция из другой копии или расхождение версии источника
 маркетплейса с загруженной копией fstack дают ошибку. Если Codex вернул
@@ -57,9 +66,9 @@ fstack doctor --codex /absolute/path/to/codex --json
 fstack или его запускатель с одной из этих команд.
 
 ```bash
-fstack mode-default
-fstack mode-default always
-fstack mode-default manual
+/bin/sh "$installedPath/launchers/fstack.sh" mode-default
+/bin/sh "$installedPath/launchers/fstack.sh" mode-default always
+/bin/sh "$installedPath/launchers/fstack.sh" mode-default manual
 ```
 
 По умолчанию действует `manual`. `always` включает режим на подтверждённых

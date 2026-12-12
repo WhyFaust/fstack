@@ -492,6 +492,7 @@ fn hooks(root: &Path, relative: &str) -> Result<()> {
     )?;
     contained(root, root, "tools/fstack/src/coordinator", true)?;
     contained(root, root, "launchers/fstack.sh", false)?;
+    contained(root, root, "launchers/runtime.sh", false)?;
     contained(root, root, "launchers/fstack.ps1", false)?;
     contained(root, root, "hooks/coordinator.sh", false)?;
     contained(root, root, "hooks/coordinator.ps1", false)?;

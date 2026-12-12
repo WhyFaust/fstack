@@ -2,7 +2,6 @@ use crate::{package::require, Result};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
     fs::{self, File},
     io::Read,
     path::Path,
@@ -12,7 +11,7 @@ fn load(path: &Path) -> Result<String> {
     const LIMIT: u64 = 16 * 1024 * 1024;
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
     require(metadata.is_file(), "Нужен файл вывода pytest")?;
-    let mut text = String::new();
+    let mut text = String::with_capacity(metadata.len().min(LIMIT) as usize);
     File::open(path)
         .and_then(|file| file.take(LIMIT + 1).read_to_string(&mut text))
         .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -23,7 +22,7 @@ fn load(path: &Path) -> Result<String> {
     Ok(text)
 }
 
-fn nodes<'a>(input: &'a str, summary: &Regex) -> Result<BTreeSet<&'a str>> {
+fn nodes<'a>(input: &'a str, summary: &Regex) -> Result<Vec<&'a str>> {
     let mut lines = input
         .trim_start_matches('\u{feff}')
         .lines()
@@ -52,7 +51,7 @@ fn nodes<'a>(input: &'a str, summary: &Regex) -> Result<BTreeSet<&'a str>> {
             "Неполные итоги сбора pytest",
         )?;
     }
-    let mut result = BTreeSet::new();
+    let mut result = Vec::new();
     for line in lines {
         let valid = line.split_once("::").is_some_and(|(path, case)| {
             path.trim() == path && path.ends_with(".py") && path.len() > 3 && !case.is_empty()
@@ -61,8 +60,13 @@ fn nodes<'a>(input: &'a str, summary: &Regex) -> Result<BTreeSet<&'a str>> {
             valid,
             "Найдена строка, которая не является node ID Python-теста",
         )?;
-        require(result.insert(line), "В выводе повторяется node ID")?;
+        result.push(line);
     }
+    result.sort_unstable();
+    require(
+        result.windows(2).all(|pair| pair[0] != pair[1]),
+        "В выводе повторяется node ID",
+    )?;
     require(
         result.len() == selected,
         "Число node ID не совпадает с итогом pytest",
@@ -79,20 +83,30 @@ fn example(id: &str) -> String {
     result
 }
 
+fn difference(left: &[&str], right: &[&str]) -> (usize, Vec<String>) {
+    let mut other = right.iter().copied().peekable();
+    let mut missing = left.iter().copied().filter(|id| {
+        while other.next_if(|item| item < id).is_some() {}
+        other.peek() != Some(id)
+    });
+    let examples: Vec<_> = missing.by_ref().take(10).map(example).collect();
+    (examples.len() + missing.count(), examples)
+}
+
 fn comparison(before: &str, after: &str) -> Result<Value> {
     let summary = Regex::new(r"^([1-9][0-9]*)(?:/([1-9][0-9]*))? tests? collected(?: \(([1-9][0-9]*) deselected\))? in [0-9]+(?:\.[0-9]+)?s$").unwrap();
     let before = nodes(before, &summary).map_err(|error| format!("Первый файл: {error}"))?;
     let after = nodes(after, &summary).map_err(|error| format!("Второй файл: {error}"))?;
-    let removed = before.difference(&after);
-    let added = after.difference(&before);
+    let (removed, removed_examples) = difference(&before, &after);
+    let (added, added_examples) = difference(&after, &before);
     Ok(json!({
-        "same": before == after,
+        "same": removed == 0 && added == 0,
         "before": before.len(),
         "after": after.len(),
-        "removed": removed.clone().count(),
-        "added": added.clone().count(),
-        "removed_examples": removed.take(10).map(|id| example(id)).collect::<Vec<_>>(),
-        "added_examples": added.take(10).map(|id| example(id)).collect::<Vec<_>>()
+        "removed": removed,
+        "added": added,
+        "removed_examples": removed_examples,
+        "added_examples": added_examples
     }))
 }
 

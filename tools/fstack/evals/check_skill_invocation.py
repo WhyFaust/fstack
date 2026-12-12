@@ -24,19 +24,15 @@ CONTEXT_QUESTION = "Покажи текущее значение очереди.
 
 
 def check_mr_route(instruction: str, coordinator: Path, watch_pr: Path, merge: Path) -> None:
-    route = re.search(
-        r"Перед сопровождением или записью по GitLab MR[^.]*?открой\s+"
-        r"\[\$fstack:watch-pr\]\(([^)]+)\)", instruction,
-    )
-    if not route or (coordinator.parent / route[1]).resolve() != watch_pr:
-        raise RuntimeError("В инструкции координатора нет перехода к установленному watch-pr до сопровождения или записи")
-    watch_instruction = watch_pr.read_text(encoding="utf-8")
-    for label, destination in (
-        ("approval", merge.parent / "references" / "approval.md"), ("merge", merge),
-    ):
-        link = re.search(rf"\[{label}\]\(([^)#]+)(?:#[^)]+)?\)", watch_instruction)
-        if not link or (watch_pr.parent / link[1]).resolve() != destination or not destination.is_file():
-            raise RuntimeError(f"Из watch-pr нет перехода к установленному {label}")
+    def destinations(text: str, origin: Path) -> set[Path]:
+        return {(origin.parent / path).resolve() for path in re.findall(r"\[[^]]+\]\(([^)#]+)(?:#[^)]+)?\)", text)}
+
+    if watch_pr not in destinations(instruction, coordinator):
+        raise RuntimeError("В инструкции координатора нет перехода к установленному watch-pr")
+    links = destinations(watch_pr.read_text(encoding="utf-8"), watch_pr)
+    for destination in (merge.parent / "references/approval.md", merge):
+        if destination not in links or not destination.is_file():
+            raise RuntimeError(f"Из watch-pr нет перехода к {destination}")
 
 
 class ResponsesHandler(BaseHTTPRequestHandler):
@@ -383,7 +379,7 @@ def check(package: Path, codex: str, scratch: Path, *, measure_cold: bool = Fals
 
     with ThreadingHTTPServer(("127.0.0.1", 0), ResponsesHandler) as provider:
         provider.inputs = []
-        config = f'''model = "gpt-6.2-sol"
+        config = f'''model = "gpt-6.3-astra"
 model_provider = "fixture"
 check_for_update_on_startup = false
 [features]
@@ -488,10 +484,9 @@ stream_max_retries = 0
             if route_prompt is None:
                 raise RuntimeError("В карточке плагина нет прямого вызова route")
             cases.append((route_prompt, "fstack:route"))
-            cases.extend((f"${name} Проверь доступность инструкции.", name) for name in sources
-                         if name not in {"fstack:audit", "fstack:faust-mode", "fstack:why", "fstack:route"})
-            cases.append(("$fstack:why По истории проекта выясни причину решения.", "fstack:why"))
-            cases.append(("$fstack:faust-mode Доведи текущий GitLab MR до Ready по правилам проекта.", "fstack:faust-mode"))
+            covered = {selected for _, selected in cases}
+            cases.extend((f"$fstack:{name} {task}.", f"fstack:{name}") for name, task in signals.items()
+                         if f"fstack:{name}" not in covered)
             optional_procedures = {
                 "fstack:watch-pr": ("gitlab.md", "wait.md"),
                 "fstack:merge": ("approval.md", "merge.md"),
