@@ -134,14 +134,15 @@ class BenchmarkTests(unittest.TestCase):
             path.write_text(json.dumps(result), encoding="utf-8")
             self.assertEqual(read_result(path)["schema"], 2)
             result = recorded_result(3)
-            result["results"]["explicit_activation"]["responses"][0]["index_entries"] = 2
-            path.write_text(json.dumps(result), encoding="utf-8")
-            with self.assertRaises(ValueError):
-                read_result(path)
-            for response in result["results"]["explicit_activation"]["responses"]:
-                response["index_entries"] = 0
+            silent = expect_context({}, Path(directory), active=False)
+            result["results"]["cold_inactive"]["responses"][0] = silent
             path.write_text(json.dumps(result), encoding="utf-8")
             self.assertEqual(read_result(path)["schema"], 3)
+            active = result["results"]["explicit_activation"]["responses"]
+            for invalid in (silent, dict(active[0], index_entries=2)):
+                active[0] = invalid
+                with self.assertRaises(ValueError):
+                    validate_result(result)
 
     def test_current_report_requires_build_and_source_identity(self):
         validate_result(recorded_result(3))

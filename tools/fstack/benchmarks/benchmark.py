@@ -32,6 +32,7 @@ LABELS = {
 WARMUPS = {"cold_inactive": 0, "explicit_activation": 0, "warm_continuation": 1}
 ACTIVE = "В этом чате включён faust-mode до команды /faust-mode-off."
 INACTIVE = "Faust-mode выключен."
+EMPTY_RESPONSE = hashlib.sha256(b"{}").hexdigest()
 Observation = dict[str, str | int]
 REPOSITORY = "WhyFaust/fstack"
 RELEASE_TIMES = ("open_seconds", "ready_seconds", "warm_open_seconds", "warm_ready_seconds")
@@ -268,9 +269,11 @@ def validate_result(data: object) -> None:
                 if type(result[key]) not in (int, float) or result[key] != expected:
                     raise ValueError("Агрегаты не соответствуют сырым замерам")
             for response in result["responses"]:
-                if (not isinstance(response["response_sha256"], str)
-                        or re.fullmatch(r"[0-9a-f]{64}", response["response_sha256"]) is None
-                        or type(response["context_bytes"]) is not int or response["context_bytes"] < 1
+                digest, size = response["response_sha256"], response["context_bytes"]
+                silent = digest == EMPTY_RESPONSE
+                if (not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                        or type(size) is not int or size < 0 or (size == 0) != silent
+                        or (silent and (data["schema"] != 3 or name != "cold_inactive"))
                         or type(response["index_entries"]) is not int
                         or response["index_entries"] != expected_entries):
                     raise ValueError("Не подтверждены контекст и индекс каждого ответа")
