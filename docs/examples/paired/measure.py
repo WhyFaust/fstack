@@ -22,6 +22,7 @@ from routing_report import freeze_package
 ORACLE = (HERE / "oracle.py").read_text(encoding="utf-8")
 COMMON = "Работай в текущей папке, без подагентов. Используй python3 и стандартную библиотеку."
 TIMEOUT = 240
+TASK_DIGEST = corpus.digest([TASKS, COMMON, ORACLE, MUTATIONS, EQUIVALENTS])
 
 
 def schedule():
@@ -156,7 +157,7 @@ def main():
                     model=args.model, effort=args.effort, timeout=TIMEOUT,
                     client=subprocess.check_output([args.codex, "--version"], text=True).strip(),
                     python=platform.python_version(), system=platform.system(), arch=platform.machine(),
-                    tasks=corpus.digest([TASKS, COMMON, ORACLE, MUTATIONS, EQUIVALENTS]),
+                    tasks=TASK_DIGEST,
                     order=[key for key, _, _ in schedule()])
         if not reserve(output / "plan.json", plan) and read(output / "plan.json") != plan:
             raise RuntimeError("Изменились условия")

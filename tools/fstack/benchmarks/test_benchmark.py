@@ -1,4 +1,3 @@
-from copy import deepcopy
 import hashlib
 import io
 import json
@@ -127,39 +126,21 @@ class BenchmarkTests(unittest.TestCase):
                     self.assertEqual({row["stage"] for row in base["failures"]}, {"measurement"})
                     self.assertEqual(base["results"], {})
 
-    def test_current_report_requires_no_inline_catalog_and_legacy_report_still_loads(self):
+    def test_reader_accepts_legacy_and_silent_inactive_but_not_silent_activation(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "benchmark.json"
-            result = recorded_result()
-            path.write_text(json.dumps(result), encoding="utf-8")
-            self.assertEqual(read_result(path)["schema"], 2)
-            result = recorded_result(3)
+            path = Path(directory) / "result.json"
             silent = expect_context({}, Path(directory), active=False)
-            result["results"]["cold_inactive"]["responses"][0] = silent
-            path.write_text(json.dumps(result), encoding="utf-8")
-            self.assertEqual(read_result(path)["schema"], 3)
-            active = result["results"]["explicit_activation"]["responses"]
-            for invalid in (silent, dict(active[0], index_entries=2)):
-                active[0] = invalid
+            legacy, current = recorded_result(2), recorded_result(3)
+            current["results"]["cold_inactive"]["responses"][0] = silent
+            for report in (legacy, current):
+                path.write_text(json.dumps(report), encoding="utf-8")
+                self.assertEqual(read_result(path), report)
+            current["results"]["explicit_activation"]["responses"][0] = silent
+            legacy["results"]["explicit_activation"]["responses"][0]["index_entries"] = 1
+            for report in (legacy, current):
+                path.write_text(json.dumps(report), encoding="utf-8")
                 with self.assertRaises(ValueError):
-                    validate_result(result)
-
-    def test_current_report_requires_build_and_source_identity(self):
-        validate_result(recorded_result(3))
-        for field in ("revision", "tracked_changes", "build", "environment"):
-            with self.subTest(missing=field), self.assertRaises(ValueError):
-                data = recorded_result(3)
-                del data[field]
-                validate_result(data)
-        for field, value in (("revision", "main"), ("tracked_changes", "false"),
-                             ("build.profile", "debug"), ("build.toolchain", "stable"),
-                             ("build.locked", 1), ("build.target", False),
-                             ("build.verified_by", "unknown"), ("environment.machine", " ")):
-            with self.subTest(invalid=field), self.assertRaises(ValueError):
-                data = recorded_result(3)
-                *parents, key = field.split(".")
-                (data[parents[0]] if parents else data)[key] = value
-                validate_result(data)
+                    read_result(path)
 
     def test_fingerprint_ignores_listing_order_but_distinguishes_bytes_and_paths(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -278,40 +259,35 @@ class BenchmarkTests(unittest.TestCase):
             with self.subTest(samples=invalid), self.assertRaises(ValueError):
                 summary(invalid)
 
-    def test_report_rejects_forged_aggregates_missing_samples_and_wrong_evidence(self):
-        data = recorded_result()
+    def test_report_rejects_missing_or_forged_evidence(self):
         mutations = [
+            ("revision", None), ("tracked_changes", None), ("build", None),
+            ("environment", None), ("results.warm_continuation", None),
+            ("revision", "main"), ("tracked_changes", "false"), ("build.profile", "debug"),
+            ("build.toolchain", "stable"), ("build.locked", 1), ("build.target", False),
+            ("build.verified_by", "unknown"), ("environment.machine", " "),
             ("schema", 1), ("settings.samples", 5.0), ("settings.methods", 2.5),
             ("settings.event", "SessionStart"), ("binary_sha256", "unknown"),
             ("results.cold_inactive.median_ms", 1),
             ("results.cold_inactive.samples_ms", [1, 2, 3, 4]),
             ("results.cold_inactive.samples_ms", [True, 2, 3, 4, 20]),
-            ("results.cold_inactive.verified", False),
-            ("results.warm_continuation.warmups", 0),
+            ("results.cold_inactive.verified", False), ("results.warm_continuation.warmups", 0),
             ("results.explicit_activation.responses", []),
-            ("results.explicit_activation.responses", [
-                {"response_sha256": "c" * 64, "context_bytes": 300, "index_entries": 1} for _ in range(5)]),
-            ("results.cold_inactive.responses", [
-                {"response_sha256": "unknown", "context_bytes": 300, "index_entries": 0} for _ in range(5)]),
+            ("results.explicit_activation.responses.0.index_entries", 2),
+            ("results.cold_inactive.responses.0.response_sha256", "unknown"),
+            ("results.cold_inactive.responses.0.context_bytes", 0),
         ]
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "result.json"
-            path.write_text(json.dumps(data), encoding="utf-8")
-            self.assertEqual(data, read_result(path))
-            for field, value in mutations:
-                with self.subTest(field=field), self.assertRaises(ValueError):
-                    invalid = deepcopy(data)
-                    target = invalid
-                    *parents, key = field.split(".")
-                    for parent in parents:
-                        target = target[parent]
+        for field, value in mutations:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                data = target = recorded_result(3)
+                *parents, key = field.split(".")
+                for parent in parents:
+                    target = target[int(parent) if isinstance(target, list) else parent]
+                if value is None:
+                    del target[key]
+                else:
                     target[key] = value
-                    path.write_text(json.dumps(invalid), encoding="utf-8")
-                    read_result(path)
-            del data["results"]["warm_continuation"]
-            path.write_text(json.dumps(data), encoding="utf-8")
-            with self.assertRaises(ValueError):
-                read_result(path)
+                validate_result(data)
 
 
 if __name__ == "__main__":

@@ -1,19 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="404" viewBox="0 0 720 404" role="img" aria-labelledby="title desc">
-<title id="title">Чистый Codex и Codex с fstack · 9 пар</title>
-<desc id="desc">Проверки, сумма токенов и время по трём задачам. Обе шкалы начинаются с нуля. Данные в docs/examples/paired/runs.csv.</desc>
-<rect width="720" height="404" rx="22" fill="#fdf0e0"/>
-<g font-family="Inter,DejaVu Sans,sans-serif" fill="#392434">
-<text x="32" y="46" font-size="26" font-weight="700">3 задачи · 9 пар запусков</text>
-<text x="688" y="45" text-anchor="end" font-size="16" fill="#704f48">GPT-6.2 Astra · high</text>
-<rect x="32" y="73" width="16" height="16" rx="4" fill="#714b66"/><text x="57" y="87" font-size="19">Чистый Codex</text>
-<rect x="276" y="73" width="16" height="16" rx="4" fill="#09665f"/><text x="301" y="87" font-size="19">Codex с fstack</text>
-<text x="32" y="144" font-weight="700" font-size="20">Токены</text><text x="688" y="144" text-anchor="end" font-size="18" font-weight="700">−4,2%</text>
-<rect x="32" y="157" width="500.0" height="19" fill="#714b66" rx="5"/><text x="688" y="174" font-size="19" text-anchor="end" fill="#714b66">481 641</text>
-<rect x="32" y="187" width="478.96" height="19" fill="#09665f" rx="5"/><text x="688" y="204" font-size="19" text-anchor="end" fill="#09665f">461 372</text>
-<text x="32" y="254" font-weight="700" font-size="20">Время</text><text x="688" y="254" text-anchor="end" font-size="18" font-weight="700">+0,1%</text>
-<rect x="32" y="267" width="499.69" height="19" fill="#714b66" rx="5"/><text x="688" y="284" font-size="19" text-anchor="end" fill="#714b66">341,2 с</text>
-<rect x="32" y="297" width="500.00" height="19" fill="#09665f" rx="5"/><text x="688" y="314" font-size="19" text-anchor="end" fill="#09665f">341,4 с</text>
-<path d="M32 336H688" stroke="#d8c0ad"/><text x="32" y="378" font-size="20" font-weight="700">Проверки</text>
-<rect x="312" y="362" width="16" height="16" rx="4" fill="#714b66"/><text x="340" y="378" font-size="21" font-weight="700" fill="#714b66">90/90</text>
-<rect x="562" y="362" width="16" height="16" rx="4" fill="#09665f"/><text x="590" y="378" font-size="21" font-weight="700" fill="#09665f">90/90</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="420" viewBox="0 0 720 420" role="img" aria-labelledby="title desc">
+<title id="title">Чистый Codex и Codex с fstack на GPT-6.3 Astra</title>
+<desc id="desc">За 9 пар. Чистый Codex — 90/90, 374 765 токенов, 351,6 с. С fstack — 90/90, 329 484 токенов, 335,9 с. Обе шкалы от нуля. Данные в docs/examples/paired/runs.csv.</desc>
+<rect x="0" y="0" width="720" height="420" rx="24" fill="#fdf0e0"/>
+<g font-family="Inter,DejaVu Sans,sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="32" y="48" font-size="27" fill="#392434" font-weight="700">GPT-6.3 Astra</text>
+<text x="688" y="47" font-size="18" fill="#644542" text-anchor="end">high   ·   3 задачи   ·   9 пар</text>
+<path d="M32 70H688 M32 162H688" stroke="#d7bdab"/>
+<text x="32" y="102" font-size="18" fill="#644542">Проверки</text>
+<text x="32" y="138" font-size="17" fill="#644542">из 90</text>
+<rect x="223" y="87" width="16" height="16" rx="4" fill="#744766"/>
+<text x="249" y="102" font-size="19" fill="#744766" font-weight="700">Чистый Codex</text>
+<text x="249" y="140" font-size="28" fill="#744766" font-weight="700">90</text>
+<rect x="489" y="87" width="16" height="16" rx="4" fill="#076860"/>
+<text x="515" y="102" font-size="19" fill="#076860" font-weight="700">Codex с fstack</text>
+<text x="515" y="140" font-size="28" fill="#076860" font-weight="700">90</text>
+<text x="32" y="201" font-size="21" fill="#392434" font-weight="700">Токены</text>
+<text x="688" y="201" font-size="20" fill="#392434" font-weight="700" text-anchor="end">−12,1%</text>
+<rect x="32" y="214" width="500.00" height="20" rx="5" fill="#744766"/>
+<text x="688" y="232" font-size="20" fill="#744766" text-anchor="end">374 765</text>
+<rect x="32" y="246" width="439.59" height="20" rx="5" fill="#076860"/>
+<text x="688" y="264" font-size="20" fill="#076860" text-anchor="end">329 484</text>
+<text x="32" y="322" font-size="21" fill="#392434" font-weight="700">Время</text>
+<text x="688" y="322" font-size="20" fill="#392434" font-weight="700" text-anchor="end">−4,5%</text>
+<rect x="32" y="335" width="500.00" height="20" rx="5" fill="#744766"/>
+<text x="688" y="353" font-size="20" fill="#744766" text-anchor="end">351,6 с</text>
+<rect x="32" y="367" width="477.73" height="20" rx="5" fill="#076860"/>
+<text x="688" y="385" font-size="20" fill="#076860" text-anchor="end">335,9 с</text>
 </g></svg>
