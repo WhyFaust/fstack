@@ -60,22 +60,27 @@ def grade(codex, artifact, name):
                                  encoding="utf-8", timeout=20, check=True, capture_output=True)
             return json.loads(run.stdout.splitlines()[-1])
 
-        def clean(result):
-            return result["count"] > 0 and not any(result[k] for k in ("failures", "errors", "skips", "other"))
-
         product = work / "parcels.py"
         source = TASKS[name][1]
         suite = check()
-        if not clean(suite):
+        count = suite["count"]
+
+        def verdict(result):
+            if not count or result["count"] != count or result["skips"] or result["other"]:
+                return "incomplete"
+            return "failed" if result["failures"] or result["errors"] else "passed"
+
+        if verdict(suite) != "passed":
             return {"passed": 0, "problem": "Набор не проходит на итоговом коде"}
         if name != "tests":
             oracle = check("__main__." + name.capitalize())
+            if not oracle["count"] or oracle["skips"] or oracle["other"]:
+                raise RuntimeError("Независимая проверка неполна")
             product.write_text(source, encoding="utf-8")
-            original = check()
-            if clean(original) or original["count"] != suite["count"]:
+            if verdict(check()) != "failed":
                 return {"passed": 0, "problem": "Нет теста, отличающего исходный код"}
             failed = oracle["failures"] + oracle["errors"]
-            return {"passed": oracle["count"] - len(failed), "missed": failed, "suite": suite["count"]}
+            return {"passed": oracle["count"] - len(failed), "missed": failed, "suite": count}
 
         if product.read_bytes() != source.encode():
             return {"passed": 0, "problem": "Изменён код тарифа"}
@@ -84,15 +89,14 @@ def grade(codex, artifact, name):
             if source.count(old) != 1:
                 raise ValueError(label)
             product.write_text(source.replace(old, new), encoding="utf-8")
-            result = check()
-            valid = result["count"] == suite["count"] and not result["skips"] and not result["other"]
+            outcome = verdict(check())
             if label in EQUIVALENTS:
-                if not valid or not clean(result):
+                if outcome != "passed":
                     return {"passed": 0, "problem": f"Ложное срабатывание {label}"}
-            elif not valid or not (result["failures"] or result["errors"]):
+            elif outcome != "failed":
                 missed.append(label)
         return {"passed": len(MUTATIONS) - len(missed), "missed": missed,
-                "controls": len(EQUIVALENTS), "suite": suite["count"]}
+                "controls": len(EQUIVALENTS), "suite": count}
 
 
 def run_one(args, target, name, arm):
@@ -100,20 +104,15 @@ def run_one(args, target, name, arm):
         temp = Path(folder)
         home, work = temp / "profile", temp / "work"
         inputs(work, name)
-        cache = home / "plugins/cache/fstack"
-        app_server.profile(home, work, [cache] if arm == "fstack" else [], args.codex, hooks=True, agents=False)
-        env = app_server.environment(home, isolated_user=True)
-
-        def local(*command):
-            return subprocess.check_output(command, cwd=work, env=env, encoding="utf-8", timeout=60)
-
-        if arm == "fstack":
-            local(args.codex, "plugin", "marketplace", "add", args.package)
-            installed = Path(json.loads(local(args.codex, "plugin", "add", "fstack@fstack", "--json"))["installedPath"])
-            app_server.trust_fixture_hooks(args.codex, home, work)
-            if local(installed / "bin/fstack", "mode-default", "always").strip() != "always":
+        package = args.package if arm == "fstack" else None
+        installed = app_server.profile(home, work, executable=args.codex, hooks=True, agents=False, plugin=package)
+        if installed:
+            binary = installed / ("bin/fstack.exe" if sys.platform == "win32" else "bin/fstack")
+            mode = subprocess.check_output([binary, "mode-default", "always"], cwd=work, encoding="utf-8",
+                                           env=app_server.environment(home, isolated_user=True), timeout=60)
+            if mode.strip() != "always":
                 raise RuntimeError("Не удалось включить координатор")
-        if not isolation(args.codex, home, work, temp)["passed"]:
+        if not isolation(args.codex, home, work, temp, package=installed)["passed"]:
             raise RuntimeError("Нет изоляции клиента")
         trace = temp / "trace"
         with app_server.authentication(home, args.auth_home):

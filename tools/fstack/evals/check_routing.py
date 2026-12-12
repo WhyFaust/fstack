@@ -417,12 +417,11 @@ def run_case(args, case: dict) -> dict:
         scratch = Path(directory).resolve(strict=True)
         home, workspace = scratch / "profile", scratch / "work"
         workspace.mkdir()
-        cache = home / "plugins/cache/fstack"
         project_worker = case.get("project_worker", False)
         project_a = scratch / "project-a"
-        readonly = [cache, project_a] if project_worker else [cache]
-        app_server.profile(home, workspace, readonly, args.codex, editable=False,
-                           hooks=not args.without_hooks, project_docs="project_rule" in case)
+        installed = app_server.profile(home, workspace, [project_a] if project_worker else [], args.codex,
+                                       editable=False, hooks=not args.without_hooks, project_docs="project_rule" in case,
+                                       plugin=args.package)
         if case["file"]:
             name, contents = case["file"]
             (workspace / name).write_text(contents, encoding="utf-8")
@@ -433,16 +432,7 @@ def run_case(args, case: dict) -> dict:
         if project_worker:
             prepare_project(project_a, PROJECT_CODES[0])
 
-        def codex(*command):
-            return subprocess.check_output([args.codex, *command], cwd=workspace,
-                                           env=app_server.environment(home, isolated_user=True),
-                                           encoding="utf-8", stdin=subprocess.DEVNULL, timeout=60)
-
-        codex("plugin", "marketplace", "add", str(args.package))
-        installed = Path(json.loads(codex("plugin", "add", "fstack@fstack", "--json"))["installedPath"])
-        if not args.without_hooks:
-            app_server.trust_fixture_hooks(args.codex, home, workspace)
-        preflight = isolation(args.codex, home, workspace, scratch, editable=False)
+        preflight = isolation(args.codex, home, workspace, scratch, editable=False, package=installed)
         if not preflight["passed"]:
             return {"issues": ["Изоляция не подтвердилась"], "isolation": preflight}
         sources = instructions(installed)

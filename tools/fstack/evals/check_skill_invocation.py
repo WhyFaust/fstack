@@ -379,7 +379,7 @@ def check(package: Path, codex: str, scratch: Path, *, measure_cold: bool = Fals
 
     with ThreadingHTTPServer(("127.0.0.1", 0), ResponsesHandler) as provider:
         provider.inputs = []
-        config = f'''model = "gpt-6.2-sol"
+        config = f'''model = "gpt-6.3-astra"
 model_provider = "fixture"
 check_for_update_on_startup = false
 [features]

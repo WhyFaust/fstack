@@ -405,7 +405,7 @@ class DispatchContractTests(unittest.TestCase):
         self.assertEqual(self.decide(data), "revise")
         self.assertEqual(self.decide(data, calibrated=False), "inconclusive")
 
-    def test_executable_does_not_grant_read_access_to_its_parent(self):
+    def test_profile_exposes_tools_but_not_the_parent_or_benchmark_answers(self):
         import tomllib
         with tempfile.TemporaryDirectory(prefix="eval-🧪-") as directory:
             root = Path(directory)
@@ -413,9 +413,17 @@ class DispatchContractTests(unittest.TestCase):
             binary.write_bytes(b"fixture")
             workspace = root / "workspace"
             workspace.mkdir()
-            app_server.profile(root / "home", workspace, executable=str(binary))
+            package = root / "plugin"
+            skills = package / "skills"
+            skills.mkdir(parents=True)
+            answers = package / "docs/examples"
+            answers.mkdir(parents=True)
+            app_server.profile(root / "home", workspace, app_server.plugin_resources(package), str(binary))
             permissions = tomllib.loads((root / "home/config.toml").read_text(encoding="utf-8"))["permissions"]["fstack-eval"]["filesystem"]
             self.assertEqual(permissions[str(binary.resolve())], "read")
+            self.assertEqual(permissions[str(skills.resolve())], "read")
+            for path in (package, answers.parent, answers):
+                self.assertNotIn(str(path.resolve()), permissions)
             self.assertNotIn(str(root.resolve()), permissions)
             self.assertNotIn(str(root.parent.resolve()), permissions)
 

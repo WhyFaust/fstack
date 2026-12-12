@@ -52,11 +52,7 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
     let Some(body) = body else {
         return INACTIVE.into();
     };
-    let mut text = format!(
-        "{status} Применяй инструкцию ниже на этом ходе, не читай её повторно. \
-         База ссылок: {}.\n\n{body}",
-        directory.display()
-    );
+    let mut text = format!("{status} База ссылок: {}.\n\n{body}", directory.display());
     if plan {
         text.push_str("\n\nКлиент в нативном Plan Mode. Подготовь план в формате клиента.");
     }

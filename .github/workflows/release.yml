@@ -23,7 +23,7 @@ defaults:
 env:
   CARGO_MANIFEST: tools/fstack/Cargo.toml
   TOOLCHAIN: 1.90.0
-  CODEX_CLI_VERSION: 0.171.0
+  CODEX_CLI_VERSION: 0.177.3
 
 jobs:
   source:
