@@ -511,6 +511,7 @@ stream_max_retries = 0
                         if any(body in text for text in texts):
                             raise RuntimeError(f"Необязательная справка {filename} загружена вместе с {selected}")
                 if selected == "fstack:faust-mode":
+                    check_hook_context(texts, root, signals, active=True)
                     instruction = next(text for text in texts if sources[selected] in text)
                     check_mr_route(instruction, entries[selected], entries["fstack:watch-pr"], entries["fstack:merge"])
                 else:

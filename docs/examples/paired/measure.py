@@ -80,6 +80,14 @@ def grade(codex, artifact, name):
             product.write_text(source, encoding="utf-8")
             if verdict(check()) != "failed":
                 return {"passed": 0, "problem": "Нет теста, отличающего исходный код"}
+            if name == "feature":
+                # На старой сигнатуре даже вызов без проверки результата даёт TypeError.
+                stub = source.replace("export_csv(rows)", "export_csv(rows, *, depot=None, min_fee=None)")
+                if stub == source:
+                    raise ValueError("Изменилась сигнатура export_csv в исходном задании")
+                product.write_text(stub, encoding="utf-8")
+                if verdict(check()) != "failed":
+                    return {"passed": 0, "problem": "Тесты не заметили отключённые фильтры"}
             failed = oracle["failures"] + oracle["errors"]
             return {"passed": oracle["count"] - len(failed), "missed": failed, "suite": count}
 
