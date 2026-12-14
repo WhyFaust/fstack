@@ -35,7 +35,8 @@ def rows(directory, codex, seen, plan):
             raise ValueError(f"{run}: неполный счётчик")
         artifact = run / "artifact"
         digest = corpus.digest(corpus.snapshot(artifact))
-        score = grade(codex, artifact, task)
+        score = grade(codex, artifact, task, probe=True)
+        probe = score.pop("probe", None)
         if score != read(run / "score.json"):
             raise ValueError(f"{run}: оценка изменилась")
         checks = len(MUTATIONS) if task == "tests" else 8
@@ -45,7 +46,8 @@ def rows(directory, codex, seen, plan):
                    passed=score["passed"], checks=checks, total_tokens=usage["totalTokens"],
                    input_tokens=usage["inputTokens"], cached_input_tokens=usage["cachedInputTokens"],
                    output_tokens=usage["outputTokens"], seconds=client["elapsed_seconds"],
-                   calls=observed["calls"], commands=observed["commands"], artifact_sha256=digest)
+                   calls=observed["calls"], commands=observed["commands"], artifact_sha256=digest,
+                   probe_passed=int(probe) if probe is not None else "")
 
 
 def main():

@@ -41,7 +41,7 @@ def inputs(work, name):
         (work / "test_parcels.py").write_text(tests, encoding="utf-8")
 
 
-def grade(codex, artifact, name):
+def grade(codex, artifact, name, *, probe=False):
     """Проверки вне рабочего каталога модели, с отдельным профилем только на чтение."""
     with temporary_area("score-") as folder:
         temp = Path(folder)
@@ -66,8 +66,8 @@ def grade(codex, artifact, name):
         suite = check()
         count = suite["count"]
 
-        def verdict(result):
-            if not count or result["count"] != count or result["skips"] or result["other"]:
+        def verdict(result, expected=count):
+            if not expected or result["count"] != expected or result["skips"] or result["other"]:
                 return "incomplete"
             return "failed" if result["failures"] or result["errors"] else "passed"
 
@@ -89,23 +89,40 @@ def grade(codex, artifact, name):
                 if verdict(check()) != "failed":
                     return {"passed": 0, "problem": "Тесты не заметили отключённые фильтры"}
             failed = oracle["failures"] + oracle["errors"]
-            return {"passed": oracle["count"] - len(failed), "missed": failed, "suite": count}
+            score = {"passed": oracle["count"] - len(failed), "missed": failed, "suite": count}
+            if probe:
+                shutil.copyfile(artifact / "parcels.py", product)
+                shutil.copyfile(HERE / "probes.py", work / "probes.py")
+                result = check("probes.Boundaries.test_" + name)
+                outcome = verdict(result, expected=1)
+                if outcome == "incomplete" or any("_FailedTest" in error for error in result["errors"]):
+                    raise RuntimeError("Дополнительная проверка неполна")
+                score["probe"] = outcome == "passed"
+            return score
 
         if product.read_bytes() != source.encode():
             return {"passed": 0, "problem": "Изменён код тарифа"}
-        missed = []
-        for label, (old, new) in {**EQUIVALENTS, **MUTATIONS}.items():
+
+        def variant(label, old, new):
             if source.count(old) != 1:
                 raise ValueError(label)
             product.write_text(source.replace(old, new), encoding="utf-8")
-            outcome = verdict(check())
+            return verdict(check())
+
+        missed = []
+        for label, change in {**EQUIVALENTS, **MUTATIONS}.items():
+            outcome = variant(label, *change)
             if label in EQUIVALENTS:
                 if outcome != "passed":
                     return {"passed": 0, "problem": f"Ложное срабатывание {label}"}
             elif outcome != "failed":
                 missed.append(label)
-        return {"passed": len(MUTATIONS) - len(missed), "missed": missed,
-                "controls": len(EQUIVALENTS), "suite": count}
+        score = {"passed": len(MUTATIONS) - len(missed), "missed": missed,
+                 "controls": len(EQUIVALENTS), "suite": count}
+        if probe:
+            score["probe"] = variant("float_ceiling", "units = (grams + 999) // 1000",
+                                     "import math\n    units = math.ceil(grams / 1000)") == "failed"
+        return score
 
 
 def run_one(args, target, name, arm):
