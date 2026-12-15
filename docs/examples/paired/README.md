@@ -1,12 +1,13 @@
 # Три задачи сервиса доставки
 
-[Результат](../../benchmarks.md) · [54 запуска](runs.csv) · [Задания](tasks.py) ·
+[Результат](../../benchmarks.md) · [72 запуска](runs.csv) · [Задания](tasks.py) ·
 [Критерии](oracle.py) · [Запуск](measure.py) · [Перепроверка](report.py)
 
 Linux x86‑64, Python 3.12.3, Codex CLI 0.177.3, `gpt-6.3-astra`, `high`.
 12 декабря 2026 года провели [первую](https://github.com/WhyFaust/fstack/commit/98e1ee310653b090fd6f9e03471912ccfca26e50)
 и [вторую](https://github.com/WhyFaust/fstack/commit/17fdf9f06ae9e0081afeba578ae81e9c65c494c7) серии,
-14 декабря — [третью](https://github.com/WhyFaust/fstack/commit/1a8590fa611fdcd6e0f5f5af7219cc4eaab342f6).
+14 декабря — [третью](https://github.com/WhyFaust/fstack/commit/1a8590fa611fdcd6e0f5f5af7219cc4eaab342f6)
+и [четвёртую](https://github.com/WhyFaust/fstack/commit/7221b1c0791476a53c0ac703f9517fc256fbacde).
 В каждой серии по три пары на задачу. Порядок вариантов чередуется.
 В третьей серии перед седьмым запросом истёк срок установки плагина.
 Установку повторили в свежем профиле. Все 18 запусков модели учтены по одному разу.
@@ -28,7 +29,7 @@ Linux x86‑64, Python 3.12.3, Codex CLI 0.177.3, `gpt-6.3-astra`, `high`.
 
 ## Дополнительные пробы
 
-В третьей серии дополнительно проверили сохранённые решения без вызова модели.
+В третьей и четвёртой сериях дополнительно проверили сохранённые решения без вызова модели.
 В основную оценку эти результаты не входят.
 
 - Для сканирований возьми один код на одном складе в 00:05 1 января 2026 года
@@ -54,11 +55,11 @@ Linux x86‑64, Python 3.12.3, Codex CLI 0.177.3, `gpt-6.3-astra`, `high`.
 Для сохранённых полных серий запусти команду из корня проекта. Достаточно
 локального Codex CLI для песочницы. Скрипт сверит условия и счётчики,
 повторно проверит решения и выведет CSV без ответов модели и идентификаторов чатов.
-Решения хранятся отдельно от пакета. Пример для трёх полных серий
+Решения хранятся отдельно от пакета. Пример для четырёх полных серий
 сверяет полученный CSV с опубликованным.
 
 ```bash
-python3 docs/examples/paired/report.py --codex "$CODEX" work/first work/second work/third > work/runs.csv
+python3 docs/examples/paired/report.py --codex "$CODEX" work/first work/second work/third work/fourth > work/runs.csv
 cmp docs/examples/paired/runs.csv work/runs.csv
 ```
 
@@ -72,8 +73,8 @@ cmp docs/examples/paired/runs.csv work/runs.csv
 
 ```bash
 python3 docs/examples/paired/measure.py "$PACKAGE" \
-  --revision "$(git rev-parse 1a8590f)" --binary-sha256 "$SHA256" \
-  --codex "$CODEX" --auth-home "$CODEX_HOME" --output work/third \
+  --revision "$(git rev-parse 7221b1c)" --binary-sha256 "$SHA256" \
+  --codex "$CODEX" --auth-home "$CODEX_HOME" --output work/fourth \
   --model gpt-6.3-astra --effort high --max-runs 18
 ```
 
