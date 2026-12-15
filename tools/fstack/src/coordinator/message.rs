@@ -58,7 +58,10 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
             path.display()
         )
     } else {
-        format!("{status} База ссылок: {}.\n\n{body}", directory.display())
+        format!(
+            "{status} Инструкция уже загружена.\n\n{body}\n\nБаза ссылок: {}.",
+            directory.display()
+        )
     };
     if plan {
         text.push_str("\n\nКлиент в нативном Plan Mode. Подготовь план в формате клиента.");
