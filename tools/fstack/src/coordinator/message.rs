@@ -26,9 +26,9 @@ pub(super) const WORKER: &str = "Если активный координато�
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Activation {
-    Enter,
+    Manual,
     Restore,
-    Continue,
+    Skill,
     SingleTurn,
     Profile,
 }
@@ -52,11 +52,17 @@ fn activation(package: &Path, plan: bool, state: Activation) -> String {
     let Some(body) = body else {
         return INACTIVE.into();
     };
-    let mut text = format!(
-        "{status} Применяй инструкцию ниже на этом ходе, не читай её повторно. \
-         База ссылок: {}.\n\n{body}",
-        directory.display()
-    );
+    let mut text = if state == Activation::Skill {
+        format!(
+            "{status} Если инструкция не загружена, открой {}.",
+            path.display()
+        )
+    } else {
+        format!(
+            "{status} Инструкция уже загружена.\n\n{body}\n\nБаза ссылок: {}.",
+            directory.display()
+        )
+    };
     if plan {
         text.push_str("\n\nКлиент в нативном Plan Mode. Подготовь план в формате клиента.");
     }

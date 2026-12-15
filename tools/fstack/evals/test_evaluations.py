@@ -19,6 +19,13 @@ import verdicts
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_isolation_keeps_launcher_architecture_and_drops_credentials(self):
+        windows = {"PROCESSOR_ARCHITECTURE": "x86", "PROCESSOR_ARCHITEW6432": "AMD64"}
+        with patch.dict(app_server.os.environ, windows | {"OPENAI_API_KEY": "fixture"}, clear=True):
+            env = app_server.environment(Path("profile"))
+            self.assertLessEqual(windows.items(), env.items())
+            self.assertNotIn("OPENAI_API_KEY", env)
+
     def test_inline_coordinator_uses_directory_identity_not_catalog_spelling(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -324,6 +331,27 @@ class DispatchContractTests(unittest.TestCase):
         runs[-1]["check"]["status"] = "fail"
         self.assertEqual(self.decide((plan, cases, runs, judgments)), "revise")
 
+    def test_unrelated_or_unmeasured_threads_cannot_create_a_saving(self):
+        data = plan, cases, runs, judgments = self.fixture()
+        plan["efficiency"] = {"metric": "tokens", "minimum_percent": 15}
+        for judgment in judgments:
+            judgment["verdict"]["winner"] = "tie"
+        for run in runs:
+            run.update(thread_id="root", usage={"root": {"total": {"totalTokens": 100}}})
+            if run["variant"] == "baseline":
+                run["usage"]["unrelated"] = {"total": {"totalTokens": 999}}
+        self.assertNotEqual(self.decide(data), "accept")
+        for run in runs:
+            if run["variant"] == "candidate":
+                run["usage"]["root"]["total"]["totalTokens"] = 50
+                run["items"] = [{"threadId": "root", "item": {"type": "collabAgentToolCall",
+                                "tool": "spawnAgent", "receiverThreadIds": ["worker"]}}]
+        self.assertEqual(self.decide(data), "inconclusive")
+        for run in runs:
+            if run["variant"] == "candidate":
+                run["usage"]["worker"] = {"total": {"totalTokens": 20}}
+        self.assertEqual(self.decide(data), "accept")
+
     def test_efficiency_does_not_hide_a_material_slowdown(self):
         plan, cases, runs, judgments = self.fixture()
         plan["efficiency"] = {"metric": "seconds", "minimum_percent": 15}
@@ -377,7 +405,7 @@ class DispatchContractTests(unittest.TestCase):
         self.assertEqual(self.decide(data), "revise")
         self.assertEqual(self.decide(data, calibrated=False), "inconclusive")
 
-    def test_executable_does_not_grant_read_access_to_its_parent(self):
+    def test_profile_exposes_tools_but_not_the_parent_or_benchmark_answers(self):
         import tomllib
         with tempfile.TemporaryDirectory(prefix="eval-🧪-") as directory:
             root = Path(directory)
@@ -385,9 +413,17 @@ class DispatchContractTests(unittest.TestCase):
             binary.write_bytes(b"fixture")
             workspace = root / "workspace"
             workspace.mkdir()
-            app_server.profile(root / "home", workspace, executable=str(binary))
+            package = root / "plugin"
+            skills = package / "skills"
+            skills.mkdir(parents=True)
+            answers = package / "docs/examples"
+            answers.mkdir(parents=True)
+            app_server.profile(root / "home", workspace, app_server.plugin_resources(package), str(binary))
             permissions = tomllib.loads((root / "home/config.toml").read_text(encoding="utf-8"))["permissions"]["fstack-eval"]["filesystem"]
             self.assertEqual(permissions[str(binary.resolve())], "read")
+            self.assertEqual(permissions[str(skills.resolve())], "read")
+            for path in (package, answers.parent, answers):
+                self.assertNotIn(str(path.resolve()), permissions)
             self.assertNotIn(str(root.resolve()), permissions)
             self.assertNotIn(str(root.parent.resolve()), permissions)
 

@@ -99,7 +99,7 @@ impl Event {
         }
     }
 
-    fn command(self, payload: &Value) -> Option<bool> {
+    fn command(self, payload: &Value) -> Option<Choice> {
         if self == Self::Prompt {
             payload["prompt"].as_str().and_then(mode_command)
         } else {
@@ -116,51 +116,39 @@ impl Event {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ManualChoice {
-    Enabled,
-    Disabled,
-}
-
-fn read_choice(text: Option<&str>) -> Result<Option<ManualChoice>> {
-    match text {
-        None => Ok(None),
-        Some("enabled\n") => Ok(Some(ManualChoice::Enabled)),
-        Some("disabled\n") => Ok(Some(ManualChoice::Disabled)),
-        Some(_) => Err("Invalid coordinator choice".into()),
-    }
-}
-
-fn previous_chat_mode(
+fn chat_choice(
     state: &State,
     cwd: &Path,
     session: &str,
-    command: Option<bool>,
-) -> Result<Option<ManualChoice>> {
+    event: Event,
+    payload: &Value,
+) -> Result<Choice> {
     io::state(&state.directory, cwd, false)?;
     let marker = state.marker(session);
-    let Some(enabled) = command else {
-        return read_choice(io::read(&marker)?.as_deref());
+    let Some(command) = event.command(payload) else {
+        return Choice::saved(event, io::read(&marker)?.as_deref());
     };
     io::state(&state.directory, cwd, true)?;
     io::directory(marker.parent().unwrap(), true, true)?;
     let key = io::digest(&[&io::normalized(&state.directory), session]);
     let _lock = io::lock_key(&format!("mode-{}", &key[..2]), Some(cwd))?;
     let previous = io::read(&marker)?;
-    let choice = read_choice(previous.as_deref())?;
-    let next = if enabled { "enabled\n" } else { "disabled\n" };
+    Choice::saved(event, previous.as_deref())?;
+    let next = if command == Choice::Off {
+        "disabled\n"
+    } else {
+        "enabled\n"
+    };
     if previous.as_deref() != Some(next) {
         io::write(&marker, next, true, previous.as_deref())?;
     }
-    Ok(choice)
+    Ok(command)
 }
 
 fn fallback(package: &Path, event: Event, payload: &Value) -> Value {
     let context = match (event, event.command(payload)) {
-        (Event::Prompt, Some(false)) => Context::UnsavedOff,
-        (Event::Prompt, Some(true)) => {
-            Context::Active(Activation::SingleTurn, explicit_plan(payload))
-        }
+        (Event::Prompt, Some(Choice::Off)) => Context::UnsavedOff,
+        (Event::Prompt, Some(_)) => Context::Active(Activation::SingleTurn, explicit_plan(payload)),
         (Event::Prompt, None) => Context::Inactive,
         (Event::Session, _) => Context::Quiet,
         (Event::Worker, _) => Context::Worker,
@@ -213,9 +201,7 @@ fn hook(state: &State, package: &Path, event: Event, payload: &Value, cwd: &Path
     } else {
         None
     };
-    let command = event.command(payload);
-    let previous = previous_chat_mode(state, cwd, session, command)?;
-    let choice = Choice::resolve(event, command, previous);
+    let choice = chat_choice(state, cwd, session, event, payload)?;
     if choice == Choice::Off {
         return Ok(event.output(Context::Inactive, package));
     }
@@ -244,14 +230,14 @@ enum Choice {
 }
 
 impl Choice {
-    fn resolve(event: Event, command: Option<bool>, previous: Option<ManualChoice>) -> Self {
-        match (event, command, previous) {
-            (Event::Session, _, Some(ManualChoice::Enabled)) => Self::Active(Activation::Restore),
-            (Event::Session, _, _) => Self::Resume,
-            (_, Some(true), _) => Self::Active(Activation::Enter),
-            (_, Some(false), _) | (_, None, Some(ManualChoice::Disabled)) => Self::Off,
-            (_, None, Some(ManualChoice::Enabled)) => Self::Active(Activation::Continue),
-            (_, None, None) => Self::Automatic,
+    fn saved(event: Event, marker: Option<&str>) -> Result<Self> {
+        match (event, marker) {
+            (Event::Session, Some("enabled\n")) => Ok(Self::Active(Activation::Restore)),
+            (Event::Session, None | Some("disabled\n")) => Ok(Self::Resume),
+            (_, Some("enabled\n")) => Ok(Self::Active(Activation::Manual)),
+            (_, Some("disabled\n")) => Ok(Self::Off),
+            (_, None) => Ok(Self::Automatic),
+            _ => Err("Invalid coordinator choice".into()),
         }
     }
 
@@ -309,15 +295,16 @@ pub fn run(arguments: &[OsString], package: &Path) -> Result<()> {
     Ok(())
 }
 
-fn mode_command(prompt: &str) -> Option<bool> {
+fn mode_command(prompt: &str) -> Option<Choice> {
     let line = prompt.lines().find(|line| !line.trim().is_empty())?;
     let prompt = line.trim_start_matches(' ');
     if line.len() - prompt.len() >= 4 || prompt.starts_with('\t') {
         return None;
     }
     match prompt.split_whitespace().next() {
-        Some("/faust-mode" | "$fstack:faust-mode" | "$faust-mode") => Some(true),
-        Some("/faust-mode-off") => Some(false),
+        Some("/faust-mode" | "$faust-mode") => Some(Choice::Active(Activation::Manual)),
+        Some("$fstack:faust-mode") => Some(Choice::Active(Activation::Skill)),
+        Some("/faust-mode-off") => Some(Choice::Off),
         _ => {
             let target = prompt.strip_prefix("[$fstack:faust-mode](")?;
             let mut depth = 1;
@@ -330,7 +317,7 @@ fn mode_command(prompt: &str) -> Option<bool> {
                 if depth == 0 {
                     let rest = &target[index + 1..];
                     return (index > 0 && rest.chars().next().is_none_or(char::is_whitespace))
-                        .then_some(true);
+                        .then_some(Choice::Active(Activation::Manual));
                 }
             }
             None

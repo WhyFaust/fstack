@@ -3,12 +3,11 @@ name: watch-pr
 description: "Сопровождает PR/MR: Draft, Ready, обязательные проверки и очередь слияния."
 disable-model-invocation: true
 metadata:
-  version: "2.7.5"
+  version: "2.7.7"
 ---
 
 # Сопроводить PR/MR
 
-Перед переходом сверь актуальный head, target, обсуждения и обязательный CI. Отсутствие pipeline не разрешает запуск.
-Для Draft, Ready или проверки открой нужный раздел [цикла GitLab](references/gitlab.md); при записи сверь [описание](../../docs/pr-description.md).
-Для [approval](../merge/references/approval.md) и [merge](../merge/SKILL.md) проверь полномочие. При отказе остановись; запись с неизвестным исходом сначала перечитай.
-Если нужно ждать, используй [наблюдение](references/wait.md) до порученной границы, не дублируя опрос.
+Сверь head, цель, обсуждения и обязательный CI. Для Draft, Ready и CI открой [цикл GitLab](references/gitlab.md). Отсутствие pipeline не даёт права запуска.
+Перед записью сверь [описание](../../docs/pr-description.md) и права на [approval](../merge/references/approval.md) и [merge](../merge/SKILL.md). При [отказе Guardian](references/gitlab.md#остановить-серию-записей-при-отказе) останови записи группы, продолжай чтение.
+Сверь неизвестный исход. [Следи](references/wait.md) до порученной точки без параллельного опроса.

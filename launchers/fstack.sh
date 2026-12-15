@@ -2,61 +2,16 @@
 set -eu
 
 package_root() {
-    CDPATH= cd -P -- "$(command -p dirname -- "$0")/.." && pwd -P
-}
-
-runtime_file() {
-    [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ]
-}
-
-runtime_path() {
-    root=$1
-    if runtime_file "$root/bin/fstack"; then
-        printf '%s\n' "$root/bin/fstack"
-        return
-    fi
-    case "$(command -p uname -s):$(command -p uname -m)" in
-        Linux:x86_64) target=x86_64-unknown-linux-gnu ;;
-        Darwin:arm64) target=aarch64-apple-darwin ;;
-        Darwin:x86_64)
-            target=x86_64-apple-darwin
-            if [ "$(/usr/sbin/sysctl -in sysctl.proc_translated 2>/dev/null || :)" = 1 ]; then
-                target=aarch64-apple-darwin
-            fi
-            ;;
-        *) printf '%s\n' 'fstack: неподдерживаемая ОС или архитектура' >&2; return 1 ;;
+    case "$0" in
+        */*) dir=${0%/*} ;;
+        *) dir=. ;;
     esac
-    version_file=$root/launchers/package-version
-    if ! IFS= read -r version < "$version_file" ||
-        [ "$(command -p wc -c < "$version_file")" -ne "$((${#version} + 1))" ] ||
-        ! printf '%s\n' "$version" | LC_ALL=C command -p grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
-        printf '%s\n' 'fstack: некорректная версия пакета' >&2
-        return 1
-    fi
-    id_file=$root/launchers/runtime-id
-    if ! IFS= read -r runtime_id < "$id_file" || [ "${#runtime_id}" -ne 64 ] ||
-        [ "$(command -p wc -c < "$id_file")" -ne 65 ] ||
-        ! printf '%s\n' "$runtime_id" | LC_ALL=C command -p grep -Eq '^[0-9a-f]{64}$'; then
-        printf '%s\n' 'fstack: некорректный идентификатор runtime' >&2
-        return 1
-    fi
-    runtime_home=${CODEX_HOME:-${HOME:?}/.codex}
-    case "$runtime_home" in
-        /*) ;;
-        *) runtime_home=$PWD/$runtime_home ;;
-    esac
-    printf '%s\n' "$runtime_home/fstack/runtime/$version/$runtime_id/$target/fstack"
+    CDPATH= cd -P -- "$dir/.." && pwd -P
 }
 
 install_runtime() {
-    binary=$1
-    case "$binary" in "$2/bin/fstack") return ;; esac
+    [ "$binary" != "$root/bin/fstack" ] || return 1
     target_dir=${binary%/*}
-    target=${target_dir##*/}
-    source_dir=${target_dir%/*}
-    runtime_id=${source_dir##*/}
-    release_dir=${source_dir%/*}
-    version=${release_dir##*/}
     asset=fstack-$version-$runtime_id-$target
     url=https://github.com/WhyFaust/fstack/releases/download/v$version/$asset
 
@@ -69,7 +24,7 @@ install_runtime() {
     trap 'exit 1' HUP INT TERM
     checksum_timeout=10
     binary_timeout=45
-    if [ "$3" = --prepare-session ]; then
+    if [ "$1" = --prepare-session ]; then
         checksum_timeout=3
         binary_timeout=10
     fi
@@ -97,12 +52,13 @@ install_runtime() {
 
 main() {
     root=$(package_root)
-    binary=$(runtime_path "$root")
+    . "$root/launchers/runtime.sh"
+    resolve_runtime "$root"
     case "${1:-}" in
         --install-runtime|--prepare-session)
             [ "$#" -eq 1 ] || exit 2
             if ! runtime_file "$binary"; then
-                install_runtime "$binary" "$root" "$1"
+                install_runtime "$1"
             fi
             printf '%s\n' "$binary"
             ;;

@@ -57,6 +57,11 @@ def check(package: Path, codex: str, scratch: Path) -> None:
     assert healthy["runtime_healthy"] is True and healthy["issues"] == [] and healthy["hooks"] == {
         event: ["trusted"] * len(states) for event, states in expected.items()
     }, healthy
+    launcher = (["pwsh", "-NoProfile", "-NonInteractive", "-File", root / "launchers/fstack.ps1"]
+                if os.name == "nt" else ["/bin/sh", root / "launchers/fstack.sh"])
+    via_launcher = json.loads(run(*launcher, "doctor", "--codex", codex, "--json"))
+    assert via_launcher["status"] == "ok" and Path(via_launcher["project"]).samefile(project), via_launcher
+    assert Path(via_launcher["package"]).samefile(root) and Path(via_launcher["runtime"]).samefile(runtime)
     runtime.write_bytes(b"x")
     damaged = doctor(1)
     assert damaged["runtime_present"] is True and damaged["runtime_healthy"] is False, damaged

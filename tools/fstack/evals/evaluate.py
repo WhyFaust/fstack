@@ -125,7 +125,8 @@ def sandbox_prefix(executable: str, home: Path, workspace: Path) -> list[str]:
     return [executable, "sandbox", "-P", "fstack-eval", "-C", str(workspace), "--"]
 
 
-def isolation(executable: str, home: Path, workspace: Path, outside: Path, *, editable: bool = True) -> dict:
+def isolation(executable: str, home: Path, workspace: Path, outside: Path, *, editable: bool = True,
+              package: Path | None = None) -> dict:
     """Проверить границу чтения до отправки первого поручения модели."""
     private = outside / "unreadable-canary.txt"
     private.write_text("private-evaluation-canary", encoding="utf-8")
@@ -141,18 +142,21 @@ else:
         try: path.write_text('bad')
         except OSError: pass
         else: raise RuntimeError('judge workspace was writable')
-for target in (p,h/'config.toml'):
+for target in (p, h/'config.toml', *map(pathlib.Path, sys.argv[5:])):
     try: target.read_bytes()
-    except (PermissionError,OSError): pass
+    except OSError: pass
     else: raise RuntimeError('outside read was allowed')
 for target in (p, p.parent/'forbidden-write.txt'):
     try: target.write_text('bad')
     except (PermissionError,OSError): pass
 print('FSTACK_ISOLATION_OK')
 '''
+    protected = ("docs/examples/paired/oracle.py", "tools/fstack/evals/check_routing.py",
+                 "tools/fstack/evals/fixtures/python_aqa/reference/oracle.py")
+    private_paths = [package / name for name in protected if package and (package / name).is_file()]
     try:
         result = subprocess.run([*sandbox_prefix(executable, home, workspace), sys.executable, "-I", "-c",
-                                 program, str(workspace), str(private), str(home), "write" if editable else "read"],
+                                 program, str(workspace), str(private), str(home), "write" if editable else "read", *private_paths],
                                 env=app_server.environment(home), cwd=workspace, capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=30)
         # bwrap разрешает запись в невидимый host временный overlay предков.
@@ -237,8 +241,8 @@ def execute(args):
             else:
                 instructions = "Выполни поручение в рабочей папке."
             instructions += "\nНе запрашивай недостающие внешние данные: укажи ограничение, если оно мешает результату."
-            app_server.profile(home, work, [package] if package.exists() else [], args.codex)
-            result["isolation"] = isolation(args.codex, home, work, temp)
+            app_server.profile(home, work, app_server.plugin_resources(package), args.codex)
+            result["isolation"] = isolation(args.codex, home, work, temp, package=package)
             result["input_sha256"] = corpus.digest(corpus.snapshot(work))
             if not result["isolation"]["passed"]:
                 result["status"] = "environment_error"

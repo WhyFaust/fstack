@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "cargo_lock_sha256": "84825a20839f179a36949eb4805c3aab4c932b399571b18b0c5e0703e04f6ee6",
-  "cargo_manifest_sha256": "dc1fd71c77acdedf518b43ecb269fbef39807e589c8dbbc0fdac582d9fee24a8",
+  "cargo_manifest_sha256": "c882be340b1a262001553f0b6402a7092f06bc5ccbaa34cf0536068eaad44244",
   "rust_version": "1.90.0",
   "targets": [
     "x86_64-unknown-linux-gnu",

@@ -48,7 +48,41 @@ fn preview(file: &mut File, bytes: u64) -> std::io::Result<String> {
         start += 1;
     }
     text.drain(..start);
+    if text.lines().any(|line| {
+        line.starts_with("===")
+            && line.ends_with("===")
+            && line.trim_matches('=').trim() == "short test summary info"
+    }) {
+        return Ok(pytest_summary(&text));
+    }
     Ok(text)
+}
+
+fn pytest_summary(text: &str) -> String {
+    let mut progress = true;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let heading = if line.starts_with("===") && line.ends_with("===") {
+            progress = false;
+            line.trim_matches('=').trim()
+        } else if line.starts_with("___") && line.ends_with("___") {
+            line.trim_matches('_').trim()
+        } else {
+            line
+        };
+        // Оставляем ошибки и захваченный вывод тестов, даже если они похожи на прогресс.
+        if progress
+            && line.contains(".py::")
+            && line.ends_with("%]")
+            && line
+                .rsplit_once('[')
+                .is_some_and(|(left, _)| left.trim_end().ends_with(" PASSED"))
+        {
+            continue;
+        }
+        lines.push(heading);
+    }
+    lines.join("\n")
 }
 
 pub fn run(args: &[OsString]) -> Result<i32> {
@@ -92,6 +126,21 @@ pub fn run(args: &[OsString]) -> Result<i32> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn pytest_preview_only_removes_progress_before_diagnostics() {
+        let mut file = tempfile::tempfile().unwrap();
+        let progress = "test_flow.py::test_one PASSED [ 50%]\n";
+        let data = format!(
+            "{progress}=== ERRORS ===\nE   RuntimeError: station failed\n{progress}\
+             === short test summary info ===\nERROR test_flow.py::test_two\n1 error\n"
+        );
+        file.write_all(data.as_bytes()).unwrap();
+        let shown = preview(&mut file, data.len() as u64).unwrap();
+        assert!(!shown.starts_with(progress));
+        assert!(shown.contains(&format!("E   RuntimeError: station failed\n{progress}")));
+        assert!(shown.contains("ERROR test_flow.py::test_two"));
+    }
 
     #[test]
     fn preview_bounds_input_and_leaves_log_intact() {
